@@ -243,6 +243,8 @@ import AppKit
         c.container.frame = NSRect(x: 0, y: 0, width: 1000, height: 600)
         c.install([TurnTextMaker.make(turn("hello"))])
         guard let tv = c.hostedTextView else { Issue.record("no text view"); return }
+        // The text view's own width: on a Mac without a trackpad the scroll bar takes room beside it.
+        tv.setFrameSize(NSSize(width: 1000, height: tv.frame.height))
         #expect(tv.textContainerInset.width == 160, "1,000 pt: a centred column of 680 pt (the cards)")
         #expect(tv.drawsBackground && tv.backgroundColor == PageTokens.color("wash"))
         tv.setFrameSize(NSSize(width: 480, height: tv.frame.height))

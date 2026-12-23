@@ -64,7 +64,7 @@ import ConnCore
         #expect(StarredChoices.matching(all, query: "").count == 2)
         #expect(StarredChoices.matching(all, query: "   ").count == 2)
         #expect(StarredChoices.matching(all, query: "CRAFT").map(\.conv) == ["7d835d94-aaaa"])
-        #expect(StarredChoices.matching(all, query: "screen").map(\.conv) == ["7d835d94-aaaa"])
+        #expect(StarredChoices.matching(all, query: "garden").map(\.conv) == ["7d835d94-aaaa"])
         #expect(StarredChoices.matching(all, query: "webhook").map(\.conv) == ["56c55fde-bbbb"])
         #expect(StarredChoices.matching(all, query: "7d83").map(\.conv) == ["7d835d94-aaaa"], "the start of the id, as the chip shows it when nothing names it")
         #expect(StarredChoices.matching(all, query: "nothing").isEmpty)

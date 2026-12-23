@@ -3646,7 +3646,7 @@ test('registered-sessions: only a tab whose label is a role is a role, and a nam
   ]);
   try {
     const names = (await t.get('registered-sessions')).json.sessions.map((s) => s.name);
-    assert.deepEqual(names, ['big-boss', 'leader-demo', 'leader-fleet-watch', 'leader-ops', 'leader-personal-work', 'leader-platformkit', 'extra-big-boss']);
+    assert.deepEqual(names, ['big-boss', 'extra-big-boss', 'leader-demo', 'leader-fleet-watch', 'leader-ops', 'leader-personal-work', 'leader-platformkit']);
     const rows = (await t.get('registered-sessions')).json.sessions;
     assert.deepEqual(rows.find((s) => s.name === 'leader-demo'), { name: 'leader-demo', harness: 'codex', live: false, pending: 3 }, 'the registered session keeps its own row');
     assert.deepEqual(rows.find((s) => s.name === 'extra-big-boss'), { name: 'extra-big-boss', harness: 'claude', live: true, pending: 0 });
