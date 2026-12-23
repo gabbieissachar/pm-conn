@@ -88,6 +88,7 @@ extension AppModel {
                 self?.objectWillChange.send()
                 DispatchQueue.main.async { self?.refreshDockBadge(); self?.controlObserve(); self?.nativeReader.bar?.refresh(); self?.watch.refreshBars() }
             }.store(in: &fleetBag)
+            m.promptWatch.$choice.dropFirst().sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &fleetBag)
         }
         attachPeerAsks()
         for m in all.dropFirst() {
@@ -131,7 +132,9 @@ extension AppModel {
 
     /// Start the machines other than the first (their stores, tunnels and permission watches).
     func startFleet() {
-        for m in machines.dropFirst() { m.start(active: { [weak self] in self.map { $0.windowVisible && $0.attentive } ?? false }) }
+        for m in machines.dropFirst() {
+            m.start(followed: { [weak self, id = m.id] in self?.enterChoicePane(on: id) }, active: { [weak self] in self.map { $0.windowVisible && $0.attentive } ?? false })
+        }
     }
 
     func fleetWoke() { for m in machines.dropFirst() { m.wake() } }

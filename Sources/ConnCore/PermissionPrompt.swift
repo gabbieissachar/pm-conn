@@ -49,7 +49,7 @@ public enum ClaudePermissionPrompt {
     }
 
     /// A hint row under a prompt: "Esc to cancel", "Tab to amend", "enter to confirm · esc to cancel", "ctrl+x r to report ...".
-    private static func isHint(_ text: String) -> Bool {
+    static func isHint(_ text: String) -> Bool {
         matches("^(esc|tab|ctrl|enter|shift|press)\\b", text) || matches("^[↑↓?]", text) || matches("\\bto (cancel|amend|explain|navigate|select|confirm)\\b", text)
     }
 

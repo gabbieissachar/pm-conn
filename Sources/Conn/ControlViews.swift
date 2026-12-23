@@ -96,6 +96,7 @@ struct ControlReceiptView: View {
 /// The answer strip (A9): the keys that answer an agent that needs the captain, sent through the same gate as a stop and followed by the same receipt. Offered only for the
 /// selected agent, so the screen it is answering is the one in front of the person, and never inside the Herdr client's own area (the client's size is every pane's size).
 /// With sending off the keys are locked and say how to turn it on; in Privacy mode, where the screen is hidden, they are locked too.
+/// Under the keys, the option Enter would pick when the agent's screen shows a list with a cursor in it (`CursorChoice`): under them, so the keys never move as it comes and goes.
 struct AnswerStrip: View {
     @EnvironmentObject var app: AppModel
     let agent: Agent
@@ -112,14 +113,31 @@ struct AnswerStrip: View {
             .foregroundStyle(Color.orange)
             .padding(.top, Space.xs)
             .accessibilityIdentifier("answer-strip-locked")
-        } else if wide {
-            HStack(spacing: Space.xs) {
-                Text(app.machineName(agent.machine).map { "Answer on \($0) with a key" } ?? "Answer with a key").font(.system(size: 11)).foregroundStyle(.secondary)
-                ForEach(ControlKey.answerStrip, id: \.self) { key($0) }
-                Spacer(minLength: 0)
-                Text(app.privacy ? "Locked in privacy mode" : "One key per click").font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1)
+        } else {
+            keys.task(id: app.canAnswer(agent) ? agent.id : nil) { app.readEnterChoice(agent, dropping: true) }
+        }
+    }
+
+    @ViewBuilder private var keys: some View {
+        if wide {
+            VStack(alignment: .leading, spacing: 0) {
+                // In a narrow centre column the words go above the keys: a key is never squeezed to "En...".
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.xs) {
+                        wideLabel
+                        wideKeys
+                        Spacer(minLength: 0)
+                        wideNote
+                    }
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        HStack(spacing: Space.xs) { wideLabel; Spacer(minLength: 0); wideNote }
+                        HStack(spacing: Space.xs) { wideKeys }
+                    }
+                }
+                .padding(.vertical, Space.xs)
+                enterLine.padding(.bottom, Space.xs)
             }
-            .padding(.vertical, Space.xs)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("answer-strip")
         } else {
             // Two fixed lines in the sidebar: move and confirm, then the numbered answers and yes or no.
@@ -127,9 +145,31 @@ struct AnswerStrip: View {
                 if let on = app.machineName(agent.machine) { Text("Keys go to \(on)").font(.system(size: 10.5)).foregroundStyle(.tertiary) }
                 HStack(spacing: Space.xs) { ForEach(Array(ControlKey.answerStrip.prefix(5)), id: \.self) { key($0) } }
                 HStack(spacing: Space.xs) { ForEach(Array(ControlKey.answerStrip.dropFirst(5)), id: \.self) { key($0) } }
+                enterLine
             }
             .padding(.top, Space.xs)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("answer-strip")
+        }
+    }
+
+    private var wideLabel: some View {
+        Text(app.machineName(agent.machine).map { "Answer on \($0) with a key" } ?? "Answer with a key").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+    }
+    private var wideKeys: some View { ForEach(ControlKey.answerStrip, id: \.self) { key($0).fixedSize() } }
+    private var wideNote: some View {
+        Text(app.privacy ? "Locked in privacy mode" : "One key per click").font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1)
+    }
+
+    /// One line, cut with an ellipsis. While a key is on its way it is an empty line, so the rows below do not jump.
+    @ViewBuilder private var enterLine: some View {
+        if let choice = app.enterChoice(for: agent) {
+            (Text("Enter picks: ").foregroundColor(.secondary) + Text(verbatim: choice.words ?? ""))
+                .font(.system(size: 11)).lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(choice.words == nil ? 0 : 1)
+                .help(choice.words.map { "Enter picks: \($0)" } ?? "")
+                .accessibilityIdentifier("enter-choice")
         }
     }
 
@@ -137,6 +177,8 @@ struct AnswerStrip: View {
         // An answer waits for Herdr to show the agent moved on; until then another answer would land on whatever it asks next. A key that only moves the selection never waits.
         let waiting = !k.isNavigation && app.controls.pending(for: agent.id) != nil
         let off = !app.canAnswer(agent) || waiting
+        // Enter says what it would pick, and reads the screen again as the pointer comes to it: the person may have moved the cursor in the pane itself.
+        let picks = k == .enter ? app.enterChoice(for: agent)?.words.map { "Enter picks: \($0)\n" } ?? "" : ""
         return Button { app.requestKey(k, for: agent) } label: {
             Text(k.label).font(.system(size: 11, weight: .medium)).lineLimit(1)
                 .frame(minWidth: Space.xl).padding(.horizontal, Space.xs).padding(.vertical, Space.xs)
@@ -148,7 +190,8 @@ struct AnswerStrip: View {
         .disabled(off)
         .opacity(off ? 0.4 : 1)
         .help(k.isNavigation ? "Press \(k.label) in this agent's pane: it moves the selection on the agent's screen"
-                             : "Press \(k.label) in this agent's pane. Herdr's own state says whether the agent moved on.")
+                             : "\(picks)Press \(k.label) in this agent's pane. Herdr's own state says whether the agent moved on.")
+        .onHover { if $0 && k == .enter { app.readEnterChoice(agent) } }
         .accessibilityLabel("Press \(k.label)")
         .accessibilityIdentifier("answer-key-\(k.herdrName)")
     }

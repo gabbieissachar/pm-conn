@@ -86,6 +86,29 @@ extension AppModel {
     func showsAnswerStrip(_ agent: Agent) -> Bool { agent.state == .blocked }
     func canAnswer(_ agent: Agent) -> Bool { writesEnabled(for: agent.id) && agent.state == .blocked && !privacy }
 
+    /// The pane of `machine` whose answer strip is on screen and unlocked, the one its watch reads for the option Enter would pick.
+    func enterChoicePane(on machine: MachineID) -> String? {
+        guard let a = fleet.agent(selectedRef), a.machine == machine, canAnswer(a) else { return nil }
+        return a.pane
+    }
+
+    /// What the strip says Enter would pick for this agent. Nil where the keys are not offered (sending off, Privacy mode) or the screen shows no cursor in a list.
+    func enterChoice(for agent: Agent) -> PermissionPromptWatch.Choice? {
+        guard canAnswer(agent), let c = machine(agent.machine)?.promptWatch.choice, c.pane == agent.pane else { return nil }
+        return c
+    }
+
+    /// Only the followed pane is read: a late read for an agent the person has left would take the line off the one they are on.
+    func readEnterChoice(_ agent: Agent, dropping: Bool = false) {
+        guard enterChoicePane(on: agent.machine) == agent.pane else { return }
+        machine(agent.machine)?.promptWatch.readChoice(of: agent.pane, dropping: dropping)
+    }
+
+    /// Conn is in front again: the choice the watch dropped while nobody looked is read now, not at the next beat.
+    func readFollowedEnterChoice() {
+        if let a = fleet.agent(selectedRef) { readEnterChoice(a) }
+    }
+
     /// One control, receipt first: the gate decides, a refusal is kept as a receipt, an approved one gets its receipt before the request, and the request goes out off
     /// the main thread. Everything is the agent's own machine's: its policy, its session and its client.
     func perform(_ operation: ControlOperation, agent: Agent) {
@@ -112,12 +135,20 @@ extension AppModel {
             let reader = HerdrClient(endpoint: m.endpoint)
             reader.timeout = 2
             let pane = live.pane
+            // A key may move the cursor: the line under the strip says nothing until the screen has been read again.
+            let watch: PermissionPromptWatch?
+            if case .key = operation { watch = m.promptWatch; m.promptWatch.holdChoice(of: pane) } else { watch = nil }
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 // A harness whose later presses wait for its screen (Devin) is read between presses: a read is not a write, so it needs no allow list.
                 let delivery = ControlRunner.deliver(approved.presses, gap: approved.gap, arm: approved.arm,
                                                      screen: approved.arm == nil ? nil : { try reader.readPane(pane, source: .visible, ansi: false) },
                                                      send: { try c.sendKey(pane: pane, key: $0) })
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.finishControl(record.id, delivery) } }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        self?.finishControl(record.id, delivery)
+                        if let watch = watch { self?.releaseEnterChoice(watch, agent: agent.id) }
+                    }
+                }
             }
         }
     }
@@ -131,6 +162,16 @@ extension AppModel {
         if delivery == .delivered, let r = record, case .key = r.operation, let m = machine(r.agent.machine), !m.promptWatch.panes.isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak m] in
                 MainActor.assumeIsolated { guard let m = m else { return }; m.promptWatch.refresh(m.store.snapshot) }
+            }
+        }
+    }
+
+    /// Give the agent time to draw what was sent to it, then read its screen again.
+    func releaseEnterChoice(_ watch: PermissionPromptWatch, agent: AgentRef) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            MainActor.assumeIsolated {
+                guard watch.releaseChoice(of: agent.pane), let self = self, let a = self.fleet.agent(agent) else { return }
+                self.readEnterChoice(a)
             }
         }
     }

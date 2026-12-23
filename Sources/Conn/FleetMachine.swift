@@ -101,13 +101,13 @@ final class Machine: ObservableObject, Identifiable {
     }
 
     /// Start a further machine (the first machine's store and tunnel are started by `AppModel`).
-    func start(active: @escaping @MainActor () -> Bool) {
+    func start(followed: @escaping @MainActor () -> String?, active: @escaping @MainActor () -> Bool) {
         guard kind != .primary else { return }
         tunnel?.start()
         if case .refused? = tunnel?.state { return }          // nothing to read: the machine stays down, and the reason is the tunnel's
         store.start()
         if ProcessInfo.processInfo.environment["CONN_PROMPT_WATCH"] != "off" {
-            promptWatch.start(snapshot: { [weak self] in self?.store.snapshot ?? .empty }, active: active)
+            promptWatch.start(snapshot: { [weak self] in self?.store.snapshot ?? .empty }, followed: followed, active: active)
         }
     }
 

@@ -436,7 +436,9 @@ final class AppModel: ObservableObject {
         openAsks.start { [weak self] in self.map { $0.windowVisible && $0.attentive } ?? false }
         // The screens of working and idle Claude agents are read for a permission prompt Herdr did not report (CONN_PROMPT_WATCH=off stops it).
         if env["CONN_PROMPT_WATCH"] != "off" {
-            promptWatch.start(snapshot: { [weak self] in self?.store.snapshot ?? .empty }, active: { [weak self] in self.map { $0.windowVisible && $0.attentive } ?? false })
+            promptWatch.start(snapshot: { [weak self] in self?.store.snapshot ?? .empty },
+                              followed: { [weak self] in self.flatMap { $0.enterChoicePane(on: $0.primaryMachineID) } },
+                              active: { [weak self] in self.map { $0.windowVisible && $0.attentive } ?? false })
         }
         wireWatchAsks()
         wireTruth()
@@ -667,6 +669,7 @@ final class AppModel: ObservableObject {
         inactiveTimer?.invalidate()
         if !attentive { attentive = true; syncSessions() }
         openAsks.refresh()
+        readFollowedEnterChoice()
     }
 
     func setWindowVisible(_ v: Bool) {
@@ -674,6 +677,7 @@ final class AppModel: ObservableObject {
         windowVisible = v
         syncSessions()
         lensChanged()
+        if v { readFollowedEnterChoice() }
     }
 
     // MARK: selection
@@ -1124,6 +1128,9 @@ final class AppModel: ObservableObject {
         held = m
         // The client of the machine the message was written for, as its policy is now: sending turned off during the undo window refuses it.
         let c = machine(h.agent.machine)?.client
+        // The message ends with Enter, which can answer the dialog on the agent's screen: the line under the answer strip is withdrawn as for a key.
+        let watch = machine(h.agent.machine)?.promptWatch
+        watch?.holdChoice(of: h.agent.pane)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result: Result<Void, Error> = Result {
                 guard let c = c else { throw HerdrError.unreachable("its machine is not in Conn") }
@@ -1131,6 +1138,7 @@ final class AppModel: ObservableObject {
             }
             DispatchQueue.main.async {
                 guard let self = self else { return }
+                if let watch = watch { self.releaseEnterChoice(watch, agent: h.agent) }
                 switch result {
                 case .success:
                     m.phase = .sent

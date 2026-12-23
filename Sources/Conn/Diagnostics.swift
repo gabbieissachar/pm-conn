@@ -179,7 +179,7 @@ enum UICheck {
                "agentViewFlag=\(launchedWithAgentView) scripted=\(Runtime.config.isScriptedLaunch) attaches=\(Runtime.config.launchPlan.attachesClient) mode=\(model.mode.rawValue) clientRunning=\(model.fallback.running)")
         let list = model.snapshot.prioritized
         guard list.count > 3 else { print("ui-check: not enough agents"); return }
-        // `CONN_UI_CHECK_ONLY=name,name` runs just those checks (explorer, explorer-toggle, explorer-toggle-write, explorer-toggle-read, new-markdown, editor-tabs, editor-tabs-write, editor-tabs-read, herdr-lens, feed-pane, starred, starred-watch, spaces, reader-follow, reader-live, reader-tour, reader-held, asks, sidebar, toolbar, machine-line, plan-usage, window-fit, keepalive, control, truth, prompt, file-ref, markdown, md-stale, csv, native-reader, native-reader-watch, native-reader-folds, reply-panel, sleep, watch, watch-header, focus, watch-alerts, watch-keep, watch-setups, watch-setups-write, watch-setups-read, watch-trips, watch-focus, watch-solo, watch-solo-wider, watch-solo-wider-write, watch-solo-wider-read, watch-hidden-send, dictation, session-chooser, remote, fleet, fleet-sidebar, fleet-sidebar-write, fleet-sidebar-read, peer-asks, sending-write, sending-read, watch-resize, watch-trips-write, watch-trips-read, watch-resize-write, watch-resize-read), with the Agent view on as
+        // `CONN_UI_CHECK_ONLY=name,name` runs just those checks (explorer, explorer-toggle, explorer-toggle-write, explorer-toggle-read, new-markdown, editor-tabs, editor-tabs-write, editor-tabs-read, herdr-lens, feed-pane, starred, starred-watch, spaces, reader-follow, reader-live, reader-tour, reader-held, asks, sidebar, toolbar, machine-line, plan-usage, window-fit, keepalive, control, enter-choice, truth, prompt, file-ref, markdown, md-stale, csv, native-reader, native-reader-watch, native-reader-folds, reply-panel, sleep, watch, watch-header, focus, watch-alerts, watch-keep, watch-setups, watch-setups-write, watch-setups-read, watch-trips, watch-focus, watch-solo, watch-solo-wider, watch-solo-wider-write, watch-solo-wider-read, watch-hidden-send, dictation, session-chooser, remote, fleet, fleet-sidebar, fleet-sidebar-write, fleet-sidebar-read, peer-asks, sending-write, sending-read, watch-resize, watch-trips-write, watch-trips-read, watch-resize-write, watch-resize-read), with the Agent view on as
         // the full suite has it by then, so one area can be run in half a minute instead of three.
         let only = Set((ProcessInfo.processInfo.environment["CONN_UI_CHECK_ONLY"] ?? "").split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) })
         if !only.isEmpty {
@@ -254,6 +254,7 @@ enum UICheck {
             if only.contains("peer-asks") { await PeerAsksCheck.run(model: model, report: report, wait: wait) }
             // Last: it adds agents of its own to the stand-in Herdr (which cannot take them away), so any other area named beside it has already run.
             if only.contains("control") { await ControlCheck.run(model: model, report: report, wait: wait) }
+            if only.contains("enter-choice") { await EnterChoiceCheck.run(model: model, report: report, wait: wait) }
             // Also last: it takes the stand-in's agents away and gives them back, and adds agents of its own.
             if only.contains("truth") { await TruthCheck.run(model: model, report: report, wait: wait) }
             print("ui-check: done (only \(only.sorted().joined(separator: ", ")))")
@@ -588,6 +589,7 @@ enum UICheck {
         model.cycle(1); await wait(0.3)
         report("next agent changes the selection", model.selectedRef != before)
 
+        let pause = model.inactivePauseSeconds
         model.inactivePauseSeconds = 1
         // The timer is one second; on a loaded machine (a load average of 28 on 2026-11-25) the main thread can be late with it by more than the 1.2 s that used to be left, so the step waits for the pause.
         model.appResigned(); await wait(2.2)
@@ -602,6 +604,7 @@ enum UICheck {
         model.appBecameActive(); await wait(0.3)
         await until { model.attentive && model.primary.state == .live }
         report("returning to the app restarts the stream", model.attentive && model.primary.state == .live, "occludedByMacOS=\(occluded) state=\(model.primary.state) attentive=\(model.attentive) windowVisible=\(model.windowVisible) mode=\(model.mode.rawValue) watchOn=\(model.watchOn) pane=\(model.selectedRef?.description ?? "nil")")
+        model.inactivePauseSeconds = pause          // or any later resign of the test app pauses it after a second, under the checks below
         await ExplorerCheck.run(model: model, report: report, wait: wait)
         await NewMarkdownCheck.run(model: model, report: report, wait: wait)
         await EditorTabsCheck.run(model: model, report: report, wait: wait)
@@ -625,6 +628,7 @@ enum UICheck {
         await FleetCheck.run(model: model, report: report, wait: wait)        // the same launch: the fleet's order and a machine that goes away
         await PeerAsksCheck.run(model: model, report: report, wait: wait)     // a launch with --fixture-machines 2 only (it skips otherwise)
         await ControlCheck.run(model: model, report: report, wait: wait)
+        await EnterChoiceCheck.run(model: model, report: report, wait: wait)
         await PermissionPromptCheck.run(model: model, report: report, wait: wait)
         await TruthCheck.run(model: model, report: report, wait: wait)
         // The menus SwiftUI built from the commands, with their shortcuts.

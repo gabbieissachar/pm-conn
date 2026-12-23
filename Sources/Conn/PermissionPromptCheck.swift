@@ -34,6 +34,7 @@ enum PermissionPromptCheck {
         func until(_ timeout: Double, _ done: () -> Bool) async { var t = 0.0; while !done() && t < timeout { await wait(0.1); t += 0.1 } }
         func settle(_ pane: String, _ state: AgentState) async { await until(6) { model.store.snapshot.agent(pane)?.state == state } }
         func beat() async {
+            await until(6) { !model.promptWatch.reading }       // `refresh` does nothing while the timer's beat is out, and that beat read the screens as they were before
             let before = model.promptWatch.beats
             model.promptWatch.refresh(model.store.snapshot)
             await until(6) { model.promptWatch.beats > before }
