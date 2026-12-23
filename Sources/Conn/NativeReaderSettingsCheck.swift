@@ -56,7 +56,12 @@ enum NativeReaderSettingsCheck {
         // The check's own domain, and the person's: what is there now comes back at the end, and the person's is read before and after.
         let before = keys.map { d.object(forKey: $0) }
         let standardBefore = keys.map { standard.object(forKey: $0) as? Bool }
-        defer { for (k, v) in zip(keys, before) { if let v { d.set(v, forKey: k) } else { d.removeObject(forKey: k) } } }
+        defer {
+            for (k, v) in zip(keys, before) { if let v { d.set(v, forKey: k) } else { d.removeObject(forKey: k) } }
+            // The app's own settings object keeps what it last read. With `CONN_UI_CHECK_SHOT_DIR` set, the whole Settings window pictured below shows that object, so it
+            // reads the domain while writes are saved as off. It reads again here, or `native-reader-q1` later finds Settings' switch off while the reader writes (ROADMAP N222).
+            model.readerSettings.reload()
+        }
         func saved(_ s: ReaderSwitch) -> Bool? { d.object(forKey: s.key) as? Bool }
         let web = ReaderSwitchReading(value: false, decider: .standard)
         let writesStandard = ReaderSwitchReading(value: true, decider: .standard)   // what a launch with nothing set reads for writes: on (E13)
