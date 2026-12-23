@@ -161,7 +161,7 @@ import Testing
 
     /// A program the child left behind still holds the pipe open: the read takes what is there and does not wait for that program.
     @Test func doesNotWaitForAProgramTheChildLeftBehind() async throws {
-        let rig = try makeStandInHome("#!/bin/sh\n/bin/sleep 60 &\necho \"$!\" > \"$0.pid\"\necho \"$!\"\n")
+        let rig = try makeStandInHome("#!/bin/sh\n/bin/sleep 600 &\necho \"$!\" > \"$0.pid\"\necho \"$!\"\n")
         let pidFile = rig.script.path + ".pid"
         defer { try? FileManager.default.removeItem(at: rig.home) }
         defer { Self.end(processIn: pidFile) }
@@ -171,12 +171,12 @@ import Testing
         let left = try #require(Self.processID(in: pidFile))
         #expect(kill(left, 0) == 0)   // still running, so the read did not wait for it
         #expect(outcome == QuotaAxiRunner.Outcome(status: 0, output: "\(left)\n", timedOut: false, launchError: nil))
-        #expect(took < 30)
+        #expect(took < 300)   // nor for the ten minutes that program sleeps
     }
 
     /// The second child ignores the polite signal, so it takes the forced one. Each writes its process id first (`exec` keeps it), so the test sees that it ended.
     /// The timeout leaves a busy Mac time to get that far.
-    @Test(arguments: ["exec /bin/sleep 60", "trap '' TERM\nexec /bin/sleep 60"]) func aChildThatOutlivesTheTimeoutIsEnded(_ body: String) async throws {
+    @Test(arguments: ["exec /bin/sleep 600", "trap '' TERM\nexec /bin/sleep 600"]) func aChildThatOutlivesTheTimeoutIsEnded(_ body: String) async throws {
         let rig = try makeStandInHome("#!/bin/sh\necho \"$$\" > \"$0.pid\"\n" + body + "\n")
         let pidFile = rig.script.path + ".pid"
         defer { try? FileManager.default.removeItem(at: rig.home) }
@@ -184,7 +184,7 @@ import Testing
         let began = Date()
         let outcome = await Self.run(runner(running: rig, timeout: 5))
         #expect(outcome.timedOut && outcome.status == -1)
-        #expect(Date().timeIntervalSince(began) < 30)
+        #expect(Date().timeIntervalSince(began) < 300)   // ended at the timeout, not after the child's ten minutes (30 seconds failed on a small, busy Mac)
         let child = try #require(Self.processID(in: pidFile))
         var waits = 0   // the system takes a moment to clear an ended child
         while kill(child, 0) == 0 && waits < 100 { waits += 1; try await Task.sleep(for: .milliseconds(100)) }

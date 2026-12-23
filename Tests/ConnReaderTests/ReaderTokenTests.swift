@@ -256,13 +256,13 @@ import Foundation
         print("held-marker")
         let child = Process()
         child.executableURL = URL(fileURLWithPath: "/bin/sleep")
-        child.arguments = ["3"]
+        child.arguments = ["60"]
         try child.run()
         let started = Date()
         let text = capture.stop()
         let took = Date().timeIntervalSince(started)
         child.terminate()
-        #expect(took < 1.5, "stop took \(took) s")
+        #expect(took < 30, "stop took \(took) s")   // it did not wait for the minute the child sleeps
         #expect(text.contains("held-marker"))
     }
 
