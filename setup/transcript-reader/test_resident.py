@@ -318,10 +318,11 @@ class MentionsTest(unittest.TestCase):
 # --------------------------------------------------------------------------------------------- the worker
 
 class WorkerTest(unittest.TestCase):
-    def ask(self, *requests, main=None, words=False):
-        """The answers to the requests, one JSON line each. `words` gives every line the worker wrote, its hello and its beats too."""
+    def ask(self, *requests, main=None, words=False, out=None):
+        """The answers to the requests, one JSON line each. `words` gives every line the worker wrote, its hello and its beats too. `out` is what it writes to, for a test
+        that looks at it meanwhile."""
         lines = "".join((r if isinstance(r, str) else json.dumps(r)) + "\n" for r in requests)
-        out = io.StringIO()
+        out = out or io.StringIO()
         saved = reader.BUILDERS
         self.addCleanup(setattr, reader, "BUILDERS", saved)
         with mock.patch("sys.stdin", io.StringIO(lines)), mock.patch("sys.stdout", out), mock.patch.object(reader, "main", main or (lambda args: 0)):
@@ -337,16 +338,20 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(answers, [{"id": 7, "code": 0, "output": "ran rebuild\n"}, {"id": 8, "code": 3, "output": "ran close x\n"}])
 
     def test_it_says_hello_when_it_starts_and_beats_while_a_build_runs_so_a_slow_build_is_told_from_a_stuck_worker(self):
+        out = io.StringIO()
+
         def slow(args):
-            time.sleep(0.5)  # a build on a busy machine
+            until = time.monotonic() + 30  # a build that lasts four beats, however slowly a busy machine writes them
+            while out.getvalue().count('"beat"') < 4 and time.monotonic() < until:
+                time.sleep(0.02)
             print("done", *args)
             return 0
         with mock.patch.object(reader, "HEARTBEAT_SECONDS", 0.05):
-            said = self.ask({"id": 1, "args": ["rebuild"]}, main=slow, words=True)
+            said = self.ask({"id": 1, "args": ["rebuild"]}, main=slow, words=True, out=out)
         self.assertEqual(set(said[0]), {"hello", "pid"}, "the first thing it says is that it is alive")
         self.assertEqual(said[0]["pid"], os.getpid())
         beats = [line for line in said if line == {"beat": True}]
-        self.assertGreaterEqual(len(beats), 4, "it kept saying so while the build ran for half a second")
+        self.assertGreaterEqual(len(beats), 4, "it kept saying so while the build ran")
         self.assertEqual(said[-1], {"id": 1, "code": 0, "output": "done rebuild\n"}, "and the reply is whole, last, and not mixed with a beat")
         self.assertEqual(len([line for line in said if "id" in line]), 1)
 

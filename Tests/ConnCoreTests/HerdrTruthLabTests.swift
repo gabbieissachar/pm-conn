@@ -51,7 +51,7 @@ enum HerdrTruthLab {
     }
 }
 
-@Suite("The sidebar's truth against a real Herdr lab session", .enabled(if: HerdrTruthLab.requested), .serialized) struct HerdrTruthLabTests {
+@Suite("The sidebar's truth against a real Herdr lab session", .enabled(if: HerdrTruthLab.requested), .serialized) @BlockingTests struct HerdrTruthLabTests {
     @Test func realHerdrCountersMarksSeenAndARealStopAndRestart() throws {
         let lab = try #require(HerdrTruthLab.session, "CONN_HERDR_LAB_TRUTH_SESSION must name a session called fm-lab-...")
         _ = try #require(HerdrTruthLab.helper, "CONN_HERDR_LAB_HELPER must be the firstmate lab helper (fm-herdr-lab.sh)")

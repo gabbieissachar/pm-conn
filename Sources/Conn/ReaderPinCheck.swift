@@ -21,7 +21,9 @@ final class PinPageServer {
 
     init?(pages: [String: String]) {
         self.pages = pages
-        guard let l = try? NWListener(using: .tcp, on: .any) else { return nil }
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)    // this Mac only, never every interface
+        guard let l = try? NWListener(using: params) else { return nil }
         listener = l
         let ready = DispatchSemaphore(value: 0)
         listener.stateUpdateHandler = { [weak self] state in

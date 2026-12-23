@@ -4,7 +4,7 @@ import Foundation
 
 /// The bound on decoded frames waiting for the queue that applies them (ROADMAP L21, `FrameRelay`): while that queue is stalled the pile stops at a limit, and once it is
 /// reached the stream ends as `.fellBehind` and the pile is skipped instead of applied.
-@Suite("Frame backlog") struct FrameRelayTests {
+@Suite("Frame backlog") @BlockingTests struct FrameRelayTests {
     private func frame(_ seq: UInt64, bytes: Int = 100, full: Bool = false) -> TerminalFrame {
         TerminalFrame(full: full, width: 20, height: 5, seq: seq, bytes: [UInt8](repeating: 0x61, count: bytes))
     }

@@ -97,11 +97,12 @@ async function makeLab({ tier = 'shared', aliases = [], copy = true, page: withP
     run: (script, ...args) => spawnSync('bash', [path.join(root, script), ...args], { env, encoding: 'utf8', timeout: 120000 }),
     node: (script, ...args) => spawnSync(process.execPath, [path.join(root, script), ...args], { env, encoding: 'utf8', timeout: 60000 }),
     // A request as the owner's forward delivers a browser's: over the node's socket, with the Host naming localhost and the port of the node's address (reader or organizer).
+    // Each on a connection of its own: run() blocks this process, and one kept open meanwhile is closed by the server after 5 s, so the request after a slow run failed on it (EPIPE).
     request({ port, path: target, method = 'GET', headers = {}, body }) {
       const payload = body === undefined ? undefined : JSON.stringify(body);
       const socketPath = port === readerPort ? lab.readerSocket : lab.organizerSocket;
       return new Promise((resolve, reject) => {
-        const req = http.request({ socketPath, path: target, method, headers: { host: `localhost:${port}`, ...headers, ...(payload ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : {}) } }, (res) => {
+        const req = http.request({ socketPath, path: target, method, agent: false, headers: { host: `localhost:${port}`, ...headers, ...(payload ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : {}) } }, (res) => {
           let raw = '';
           res.setEncoding('utf8');
           res.on('data', (chunk) => { raw += chunk; });

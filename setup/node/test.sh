@@ -202,6 +202,8 @@ NEVER_RUN=(
   setup/herdr-organizer/test/account-switch.test.js
   setup/herdr-organizer/test/page-account-switch.test.js
   setup/herdr/test-claude-account-switch.py
+  setup/herdr/test-claude-account-kit.py
+  setup/herdr/test-switch-restart-cli.py
   setup/herdr/test-transfer-cli.py
   setup/transcript-reader/miner/tests/test_batch.py
   setup/transcript-reader/miner/tests/test_cleanup_decide_cli.py

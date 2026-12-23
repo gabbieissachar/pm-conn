@@ -3,7 +3,7 @@ import Foundation
 import ConnCore
 
 /// The Reader section of Settings: what decided a launch's value, what is running, what a relaunch gives, the words, the saved value, and the command that reopens Conn (README "The native reader").
-@Suite("Reader settings") struct ReaderSettingsTests {
+@Suite("Reader settings") @BlockingTests struct ReaderSettingsTests {
     private func state(running: ReaderSwitchReading, saved: Bool?, _ which: ReaderSwitch = .native) -> ReaderSwitchState {
         ReaderSwitchState(which: which, running: running, saved: saved)
     }

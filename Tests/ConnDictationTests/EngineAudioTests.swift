@@ -268,7 +268,7 @@ final class SpySource: DictationAudioSource, @unchecked Sendable {
     }
 
     @Test func aSourceThatCannotStartFailsThePressWithItsReason() async throws {
-        guard AppleDictationEngine.isSupported else { return }
+        guard AppleDictationEngine.isSupported, await installed(engine, .english) else { return }
         let cases: [(DictationAudioError, DictationFailure)] = [
             (.microphoneDenied, .microphoneDenied), (.microphoneRestricted, .microphoneRestricted),
             (.disabled("Not in a test."), .audio("Not in a test.")), (.noInput, .audio("No microphone input is available.")),

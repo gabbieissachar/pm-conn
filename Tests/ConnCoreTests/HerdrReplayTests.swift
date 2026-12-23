@@ -4,7 +4,7 @@ import Foundation
 
 /// Recorded Herdr traffic replayed against the pane stream, the store and the compatibility check (ROADMAP L20). Every folder under `Fixtures/herdr/` is one Herdr version
 /// as it spoke in a throwaway lab session (README there): a new recording is replayed with no change to this file, so a version that breaks a decode fails here the day it is recorded.
-@Suite("Herdr replay") struct HerdrReplayTests {
+@Suite("Herdr replay") @BlockingTests struct HerdrReplayTests {
     @Test func thereIsAtLeastOneRecording() {
         #expect(!HerdrFixture.all.isEmpty, "no folder under Fixtures/herdr: without a recording nothing here is replayed")
     }

@@ -42,7 +42,7 @@ private func fake(_ endpoint: HerdrEndpoint, _ method: String, _ params: [String
     }
 }
 
-@Suite("FakeHerdrOutage") struct FakeHerdrOutageTests {
+@Suite("FakeHerdrOutage") @BlockingTests struct FakeHerdrOutageTests {
     private func agents(_ endpoint: HerdrEndpoint) throws -> [String: Agent] {
         Dictionary(uniqueKeysWithValues: try HerdrClient(endpoint: endpoint).snapshot().agents.map { ($0.pane, $0) })
     }
@@ -121,7 +121,7 @@ private func fake(_ endpoint: HerdrEndpoint, _ method: String, _ params: [String
     }
 }
 
-@Suite("StoreHeard") struct StoreHeardTests {
+@Suite("StoreHeard") @BlockingTests struct StoreHeardTests {
     private func startStore(_ endpoint: HerdrEndpoint, clock: HandClock) -> HerdrStore {
         let store = HerdrStore(client: HerdrClient(endpoint: endpoint), queue: testQueue)
         store.backoffInitial = 0.1; store.backoffMax = 0.3; store.pingInterval = 0.3

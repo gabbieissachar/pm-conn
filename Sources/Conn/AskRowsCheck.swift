@@ -245,7 +245,9 @@ final class StandInReaderServer {
     static let feed = #"{"status":"ok","generated_at":"2026-11-06T09:00:00.000000+00:00","as_of":"2026-11-06T09:00:00.000000+00:00","asks":[{"pane_id":"w1:p1","herdr":"fake","session":"00000000-0000-4000-8000-0000000000aa","message":null,"lines":["Which one?"],"at":"2026-11-06T08:50:00.000000+00:00","tags":[],"older":false}]}"#
 
     init?() {
-        guard let l = try? NWListener(using: .tcp, on: .any) else { return nil }
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)    // this Mac only, never every interface
+        guard let l = try? NWListener(using: params) else { return nil }
         listener = l
         let ready = DispatchSemaphore(value: 0)
         listener.stateUpdateHandler = { [weak self] state in
@@ -277,7 +279,8 @@ final class StandInReaderServer {
             default: code = 404
             }
             let bytes = Data(body.utf8)
-            let header = "HTTP/1.1 \(code) X\r\nContent-Type: \(type)\r\nContent-Length: \(bytes.count)\r\nConnection: close\r\n\r\n"
+            // no-store: the web view must keep no copy on disk of the page, which holds a stand-in token.
+            let header = "HTTP/1.1 \(code) X\r\nContent-Type: \(type)\r\nContent-Length: \(bytes.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
             conn.send(content: Data(header.utf8) + bytes, completion: .contentProcessed { _ in conn.cancel() })
         }
     }

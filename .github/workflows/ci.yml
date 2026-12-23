@@ -109,13 +109,11 @@ jobs:
       - run: python3 -m unittest discover -s setup/transcript-reader/store/tests
 
   # The suites that write files shaped like keys, passcodes and sign-in files, which a developer's Mac may not allow (AGENTS.md). A runner is thrown away afterwards.
-  # They may fail without failing the run until they have been seen green here once; then take continue-on-error out.
   shaped:
     name: Suites with key-shaped files
     if: ${{ !github.event.repository.private }}
     runs-on: ${{ inputs.mac || 'macos-26-intel' }}
     timeout-minutes: 60
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
