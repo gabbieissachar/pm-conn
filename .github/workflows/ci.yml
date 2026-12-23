@@ -10,11 +10,12 @@ on:
   workflow_dispatch:
     inputs:
       ui_check:
-        description: Also run the checks inside the running app
-        type: boolean
-        default: false
+        description: Also run the checks inside the running app, on this kind of Mac (Apple silicon, macos-26, is twice as fast there)
+        type: choice
+        options: ['no', macos-26, macos-26-intel]
+        default: 'no'
       mac:
-        description: The kind of Mac. An Apple silicon one (macos-26) is often not free, and GitHub then cancels the job
+        description: The kind of Mac for the other jobs. An Apple silicon one (macos-26) is often not free, and GitHub then cancels the job
         type: choice
         options: [macos-26-intel, macos-26]
         default: macos-26-intel
@@ -122,16 +123,17 @@ jobs:
 
   ui:
     name: Checks inside the app
-    if: ${{ !github.event.repository.private && github.event_name == 'workflow_dispatch' && inputs.ui_check }}
-    runs-on: ${{ inputs.mac || 'macos-26-intel' }}
-    timeout-minutes: 90
+    if: ${{ !github.event.repository.private && github.event_name == 'workflow_dispatch' && inputs.ui_check != 'no' }}
+    # On Apple silicon the build and the checks take about 40 minutes. An Intel Mac needs 40 for the build alone and did not finish the checks in 45.
+    runs-on: ${{ inputs.ui_check || 'macos-26' }}
+    timeout-minutes: 150
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: ./build.sh
-      # The app ends with 0 also when a check failed, so its own lines are the judge. A run that hangs is ended after 45 minutes and fails for want of its last line.
+      # The app ends with 0 also when a check failed, so its own lines are the judge. A run that hangs is ended after 90 minutes and fails for want of its last line.
       # A machine with no trackpad always shows its scroll bars. The checks measure the app as a MacBook draws it.
       - name: Scroll bars that show while scrolling
         run: defaults write -g AppleShowScrollBars -string WhenScrolling
@@ -139,7 +141,7 @@ jobs:
         run: |
           log="$RUNNER_TEMP/ui.log"; start=$(date +%s)
           CONN_TEST_DEFAULTS=ci ./run.sh --fixture --ui-check > "$log" 2>&1 & app=$!
-          ( sleep 2700; pkill -x Conn; kill $app ) >/dev/null 2>&1 &
+          ( sleep 5400; pkill -x Conn; kill $app ) >/dev/null 2>&1 &
           wait $app || true
           echo "ended after $(( $(date +%s) - start )) seconds; lines: $(grep -c '^ui-check:' "$log"), failed: $(grep -c '^ui-check: FAIL' "$log")"
           grep -E '^ui-check: (FAIL|SKIP|done)' "$log" || true
