@@ -5,7 +5,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # `check/` is the way onto main without a pull request: push the commit there, and push the same commit to main when the checks are green.
+    # A run started by hand does not count for that: GitHub's rule on main leaves the checks of a workflow_dispatch run out.
+    branches: [main, 'check/**']
   pull_request:
   workflow_dispatch:
     inputs:
