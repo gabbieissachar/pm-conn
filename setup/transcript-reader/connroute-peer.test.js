@@ -42,7 +42,7 @@ async function node(t, { links = [] } = {}) {
   fs.writeFileSync(path.join(outDir, 'prototype.stamp'), '1796637700');
   fs.writeFileSync(path.join(outDir, 'sessions.txt'), C + '\n');
   const runner = async () => ({ code: 1, stdout: '', stderr: 'herdr is not running', timedOut: false, truncated: false });
-  const supervisor = links.length ? peers.create({ machine: { id: 'mac', label: 'The Mac', tier: 'private' }, links, outDir, linkDir: tmp('lnk-'), backoff: () => 40, silenceMs: 800 }) : null;
+  const supervisor = links.length ? peers.create({ machine: { id: 'mac', label: 'The Mac', tier: 'private' }, links, outDir, linkDir: tmp('lnk-'), backoff: () => 40, silenceMs: 20000 }) : null;
   const api = create({ root: path.join(base, 'repo'), outDir, port: PORT, runner, homeDir: home, tempRoots: [path.join(base, 'tmp')], claudeSessionsDir: path.join(base, 'sessions'), projectsDir: path.join(base, 'projects'), claudeHomes: [],
     codexSessionsDir: path.join(base, 'codex'), copilotHomeDir: path.join(base, 'copilot'), pinsFile: path.join(base, 'pins.json'), starsFile: path.join(base, 'stars.json'), sheetFlagsFile: path.join(base, 'flags.json'),
     hiddenFile: path.join(base, 'hidden.json'), replyQueueFile: path.join(base, 'queue.json'), folderPinsFile: path.join(base, 'folderpins.json'), env: {},

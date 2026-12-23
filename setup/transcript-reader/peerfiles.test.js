@@ -174,6 +174,15 @@ test('a sigma HTML file is shown from the Mac\'s own address, under the Mac\'s p
   assert.equal((await mac.request(image.json.url.replace('dot.png', 'other.png'))).status, 404, 'an image view opens only its own file');
 });
 
+test('a slow machine that stalls this process for a second does not take the link down between two steps', async (t) => {
+  const { mac } = await pair(t);
+  const opened = await post(mac, 'html-open', { id: `sigma.${PAGE_ID}` });
+  assert.equal(opened.status, 200, opened.raw);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1200);   // both nodes live in this process, so neither says or hears anything
+  const page = await mac.request(opened.json.url);
+  assert.equal(page.status, 200, page.raw);
+});
+
 test('a view of a sigma file that is still in use stays open past an hour, as a view of a file of this machine does', async (t) => {
   let later = 0;
   const { mac } = await pair(t, { sigmaNow: () => Date.now() + later });

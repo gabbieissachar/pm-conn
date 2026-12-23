@@ -87,8 +87,9 @@ function createWithPhone(options, phone) {
 // `kind: 'socket'` ones point at another node's `lane`), `files` { relative path under its home: text } written before it starts, `permissions` turns the permission asks on, `aliases` the
 // other spellings of the home folder (the machine file's home_aliases): with the same alias on two nodes, one path string names a different file on each, as /Users/<name> does on the two machines.
 // `phone` ({}) gives it a phone listener too (`node.phone.request` and `.post`); `env` is its environment; `serverLog(line)` takes the node's log lines. `now` replaces the node's clock. `log` gives the pane's session a Claude log (`append(record)` writes to it), so a Send's delivery can be read; `pause` replaces the node's waits (between clearing keys and reads of that log).
+// `silenceMs` is long because both nodes of a lab share one process: a slow machine that stalls it for a second would take the link down between two steps of a test.
 // Returns { api, supervisor, home, outDir, reader, lane, herdr, append(record), page(), request(target, ...), post(target, body), base, stop() }.
-async function fullNode(t, { id = 'mac', label = 'The Mac', tier = 'private', own = null, session = A, links = [], files = {}, permissions = false, aliases = [], herdrLabel = 'alpha', pollMs = 30, pingMs = 80, backoff = () => 40, silenceMs = 800, timeouts = {}, tempRoots = null, log = false, pause = null, now = null, phone = null, env = {}, tailnet = null, serverLog = null, claudeHomes = [] } = {}) {
+async function fullNode(t, { id = 'mac', label = 'The Mac', tier = 'private', own = null, session = A, links = [], files = {}, permissions = false, aliases = [], herdrLabel = 'alpha', pollMs = 30, pingMs = 80, backoff = () => 40, silenceMs = 20000, timeouts = {}, tempRoots = null, log = false, pause = null, now = null, phone = null, env = {}, tailnet = null, serverLog = null, claudeHomes = [] } = {}) {
   const signedIn = phone ? { authAge: 0, ...phone } : null;
   const base = tmp('pn-');
   const repo = path.join(base, 'repo');

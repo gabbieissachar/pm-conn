@@ -249,7 +249,7 @@ test('a conversation cached before the card fields were passed on is asked for a
   const sigma = await fullNode(t, { id: 'sigma', label: 'sigma-1', tier: 'shared', session: A, own: [{ id: A, object: object(A, [asked]), order: 1796637600 }] });
   const relay = await cuttableLink(t, sigma.lane);
   const outDir = tmp('near-');
-  const supervisor = peers.create({ machine: { id: 'mac', label: 'The Mac', tier: 'private' }, links: [{ id: 'sigma', label: 'sigma-1', tier: 'shared', kind: 'socket', socket: relay.socket }], outDir, linkDir: tmp('lnk-'), backoff: () => 40, silenceMs: 800 });
+  const supervisor = peers.create({ machine: { id: 'mac', label: 'The Mac', tier: 'private' }, links: [{ id: 'sigma', label: 'sigma-1', tier: 'shared', kind: 'socket', socket: relay.socket }], outDir, linkDir: tmp('lnk-'), backoff: () => 40, silenceMs: 20000 });
   t.after(() => supervisor.stop());
   supervisor.start();
   await until(() => supervisor.machines()[0].status === 'up', { what: 'sigma to be up' });
@@ -277,7 +277,7 @@ test('the cache cap is one for a machine: conversations and sheets together', as
   const relay = await cuttableLink(t, sigma.lane);
   const outDir = tmp('near-');
   // each is a bit over 4000 bytes: room for the conversation or the sheet, not for both
-  const supervisor = peers.create({ machine: { id: 'mac', label: 'The Mac', tier: 'private' }, links: [{ id: 'sigma', label: 'sigma-1', tier: 'shared', kind: 'socket', socket: relay.socket }], outDir, linkDir: tmp('lnk-'), backoff: () => 40, silenceMs: 4000, cacheBytes: 7000 });
+  const supervisor = peers.create({ machine: { id: 'mac', label: 'The Mac', tier: 'private' }, links: [{ id: 'sigma', label: 'sigma-1', tier: 'shared', kind: 'socket', socket: relay.socket }], outDir, linkDir: tmp('lnk-'), backoff: () => 40, silenceMs: 20000, cacheBytes: 7000 });
   t.after(() => supervisor.stop());
   supervisor.start();
   await until(() => (supervisor.entry('sigma', A) || {}).sheet, { what: 'the far sheet listed' });
@@ -299,7 +299,7 @@ test('a far node older than this change lists no sheet, and the page is offered 
     res.writeHead(404); res.end('{}');
   });
   t.after(() => stub.stop());
-  const supervisor = peers.create({ machine: { id: 'mac', label: 'The Mac', tier: 'private' }, links: [{ id: 'sigma', label: 'sigma-1', tier: 'shared', kind: 'socket', socket: stub.socket }], outDir: tmp('near-'), linkDir: tmp('lnk-'), backoff: () => 40, silenceMs: 4000 });
+  const supervisor = peers.create({ machine: { id: 'mac', label: 'The Mac', tier: 'private' }, links: [{ id: 'sigma', label: 'sigma-1', tier: 'shared', kind: 'socket', socket: stub.socket }], outDir: tmp('near-'), linkDir: tmp('lnk-'), backoff: () => 40, silenceMs: 20000 });
   t.after(() => supervisor.stop());
   supervisor.start();
   await until(() => supervisor.merge({ conversations: [], stars: [] }, { sheets: true }).conversations.length === 1, { what: 'the far list' });

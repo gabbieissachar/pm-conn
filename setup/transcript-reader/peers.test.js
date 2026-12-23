@@ -17,7 +17,7 @@ const { A, B, C, tmp, sha, turn, object, farNode, stubNode, until } = require('.
 
 const SELF = { id: 'mac', label: 'The Mac', tier: 'private' };
 const link = (socket, extra = {}) => ({ id: 'sigma', label: 'sigma-1', tier: 'shared', kind: 'socket', socket, ...extra });
-const FAST = { backoff: () => 40, silenceMs: 600 };
+const FAST = { backoff: () => 40, silenceMs: 20000 };   // a stall of this process must not read as a silent machine; the test of the silence sets a short one
 const BROWSER = { origin: 'http://localhost:8768', referer: 'http://localhost:8768/', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', 'sec-fetch-user': '?1' };
 
 // One request to a unix socket, as a client of the lane makes it.
@@ -424,7 +424,7 @@ test('a far node that stops speaking is down after the silence, and the link sta
   const real = far.server.listeners('request')[0];
   far.server.removeAllListeners('request');
   far.server.on('request', (req, res) => { if (req.url.includes('stream')) { streams += 1; res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(streams === 1 ? 'event: hello\ndata: {"api":1}\n\n' : ': nothing\n\n'); return; } real(req, res); });
-  const { supervisor } = linked(t, far);
+  const { supervisor } = linked(t, far, { extra: { silenceMs: 600 } });
   await until(() => status(supervisor).status === 'up');
   await until(() => status(supervisor).status === 'down' && /silent/.test(status(supervisor).reason), { what: 'the silence to be noticed', ms: 6000 });
   await until(() => streams >= 2, { what: 'the stream to be opened again', ms: 6000 });
@@ -442,7 +442,7 @@ test('a change on the far machine that lands after the link fetched the list and
     far.write([{ id: A, object: object(A, [turn('hello', 'hi there'), turn('more', 'and more')]) }]);   // the list moves now, after the fetch the link just made
     setTimeout(() => real(req, res), 900);                                                              // past the lane's short memory of its own list: its hello then carries the new revision
   });
-  const { supervisor } = linked(t, far, { extra: { silenceMs: 20000 } });
+  const { supervisor } = linked(t, far);
   await until(() => status(supervisor).status === 'up' && supervisor.entry('sigma', A), { what: 'the first list' });
   await until(() => supervisor.entry('sigma', A).turns === 2, { what: 'the change that came with the hello', ms: 5000 });
   assert.equal(streams, 1, 'one stream: it was not a reconnect that showed it');
