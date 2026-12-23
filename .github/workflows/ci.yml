@@ -1,4 +1,5 @@
 # Builds Conn and runs its tests on GitHub's own standard runners, which are free for a public repository. No secret is used, the token only reads, and nothing runs on a machine of ours.
+# The Macs are Intel ones unless a run by hand asks otherwise: GitHub has them free within minutes, and an Apple silicon one often not at all.
 # Each job skips itself in a private repository, where the minutes of a macOS runner are paid for. A private copy that merges this one has this file too.
 name: CI
 
@@ -9,9 +10,14 @@ on:
   workflow_dispatch:
     inputs:
       ui_check:
-        description: Also run the checks inside the running app (not proven to work on a runner)
+        description: Also run the checks inside the running app
         type: boolean
         default: false
+      mac:
+        description: The kind of Mac. An Apple silicon one (macos-26) is often not free, and GitHub then cancels the job
+        type: choice
+        options: [macos-26-intel, macos-26]
+        default: macos-26-intel
 
 permissions:
   contents: read
@@ -40,7 +46,7 @@ jobs:
   app:
     name: Swift build and tests
     if: ${{ !github.event.repository.private }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac || 'macos-26-intel' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,7 +61,7 @@ jobs:
   bundle:
     name: Conn.app
     if: ${{ !github.event.repository.private }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac || 'macos-26-intel' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,11 +70,10 @@ jobs:
       - run: ./build.sh
       - run: tools/parts-check.sh --built
 
-  # The jobs below run no Swift, so an Intel Mac does as well as an Apple silicon one, and GitHub has them free far sooner.
   scripts:
     name: Reader and organizer
     if: ${{ !github.event.repository.private }}
-    runs-on: macos-26-intel
+    runs-on: ${{ inputs.mac || 'macos-26-intel' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,7 +87,7 @@ jobs:
   tools:
     name: Herdr tools and the rest
     if: ${{ !github.event.repository.private }}
-    runs-on: macos-26-intel
+    runs-on: ${{ inputs.mac || 'macos-26-intel' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,7 +99,7 @@ jobs:
   store:
     name: Reader store
     if: ${{ !github.event.repository.private }}
-    runs-on: macos-26-intel
+    runs-on: ${{ inputs.mac || 'macos-26-intel' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -108,7 +113,7 @@ jobs:
   shaped:
     name: Suites with key-shaped files
     if: ${{ !github.event.repository.private }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac || 'macos-26-intel' }}
     timeout-minutes: 60
     continue-on-error: true
     steps:
@@ -120,7 +125,7 @@ jobs:
   ui:
     name: Checks inside the app
     if: ${{ !github.event.repository.private && github.event_name == 'workflow_dispatch' && inputs.ui_check }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac || 'macos-26-intel' }}
     timeout-minutes: 90
     continue-on-error: true
     steps:
@@ -128,4 +133,14 @@ jobs:
         with:
           persist-credentials: false
       - run: ./build.sh
-      - run: CONN_TEST_DEFAULTS=ci ./run.sh --fixture --ui-check
+      # The app ends with 0 also when a check failed, so its own lines are the judge. A run that hangs is ended after 45 minutes and fails for want of its last line.
+      - name: The checks inside the app
+        run: |
+          log="$RUNNER_TEMP/ui.log"; start=$(date +%s)
+          CONN_TEST_DEFAULTS=ci ./run.sh --fixture --ui-check > "$log" 2>&1 & app=$!
+          ( sleep 2700; pkill -x Conn; kill $app ) >/dev/null 2>&1 &
+          wait $app || true
+          echo "ended after $(( $(date +%s) - start )) seconds; lines: $(grep -c '^ui-check:' "$log"), failed: $(grep -c '^ui-check: FAIL' "$log")"
+          grep -E '^ui-check: (FAIL|SKIP|done)' "$log" || true
+          tail -15 "$log"
+          grep -q '^ui-check: done' "$log" && ! grep -q '^ui-check: FAIL' "$log"

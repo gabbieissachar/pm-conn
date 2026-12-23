@@ -26,10 +26,16 @@ overlay.copy | pending Q4 | 27 | the page's floating Copy chip is not in the nat
 dock.close | pending Q7 | 21 | the words and tooltip match; the Esc key is named only inside the tooltip, which the registry cannot read
 fillLine.button | pending Q7 | 21 | the tooltips match; the view puts the line's words together
 dock.retry | decided E21 | 51 | the native bar has no Retry
-dock.account-and-model | pending unowned | 83 | the session chip; the native message bar has none
-dock.session-account-and-model | pending unowned | 83 | the chip's card
+dock.session-details | pending unowned | 83 | the session chip; the native message bar has none
+dock.session-details.2 | pending unowned | 83 | the chip's card
 dock.account | pending unowned | 83 | a term of the chip's card
 dock.model | pending unowned | 83 | a term of the chip's card
+dock.effort | pending unowned | 83 | a term of the chip's card
+dock.context | pending unowned | 83 | a term of the chip's card
+dock.roll-overs | pending unowned | 83 | a term of the chip's card
+dock.restarts-with-a-handoff-note | pending unowned | 83 | the card's note under the roll-over count
+dock.summaries | pending unowned | 83 | a term of the chip's card
+dock.times-it-shortened-its-own-history | pending unowned | 83 | the card's note under the summary count
 dock.add-photos | pending D2 | 22 | native's off states give the bar's own reasons, not the page's three
 header.tasks | decided E15 | 35
 header.files | pending Q10 | 57 | the native header has no such button; the Documents view has "‹ Files (N)" with another tooltip

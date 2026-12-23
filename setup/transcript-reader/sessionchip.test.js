@@ -1,6 +1,6 @@
 'use strict';
 
-// Tests for the message bar's session chip: which Claude account and model the session in the box runs (prototype/sessionchip.js, README "The session chip"). Run from the repo root:
+// Tests for the message bar's session chip: what the session in the box runs - account, model, effort, context, roll-overs (prototype/sessionchip.js, README "The session chip"). Run from the repo root:
 //   node --test setup/transcript-reader/sessionchip.test.js
 // The module runs in a bare sandbox. The server and two-machine cases run the real api.js on unix sockets under /tmp with a stand-in for Herdr and made-up process records
 // (peernode.js): no TCP listener, no real pane, session, home or log.
@@ -32,23 +32,37 @@ test('account: the name Conn\'s usage list uses - "work" for ~/.claude, else the
   assert.equal(chip.accountName(''), '');
 });
 
-test('model: the short name of an Opus, Sonnet, Haiku or Fable id; an unknown id as written', () => {
+test('model: the full name of an Opus, Sonnet, Haiku, Fable or Codex id; an unknown id as written', () => {
   const cases = {
     'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-opus-5-5': 'Opus 5.5', 'claude-haiku-5-5': 'Haiku 5.5', 'claude-fable-5-2': 'Fable 5.2',
     'claude-haiku-4-5-20251001': 'Haiku 4.5', 'claude-opus-4-20250514': 'Opus 4', 'claude-sonnet-5': 'Sonnet 5', 'claude-opus-5-5[1m]': 'Opus 5.5',
     'claude-3-5-sonnet-20241022': 'Sonnet 3.5', 'claude-3-opus-latest': 'Opus 3',
+    'gpt-5.6-luna': 'GPT-5.6 Luna', 'gpt-6-luna': 'GPT-6 Luna', 'gpt-5.6-terra': 'GPT-5.6 Terra',
     'gpt-5.4-codex': 'gpt-5.4-codex', 'claude-newfamily-9': 'claude-newfamily-9', 'us.anthropic.claude-sonnet-5-5-v1:0': 'us.anthropic.claude-sonnet-5-5-v1:0',
   };
   for (const [id, name] of Object.entries(cases)) assert.equal(chip.modelName(id), name, id);
   assert.equal(chip.modelName(''), '');
 });
 
+test('model: the short name the chip shows', () => {
+  const cases = {
+    'claude-sonnet-5-6': 'sonn5.6', 'claude-opus-5-6': 'opus5.6', 'claude-haiku-5-5': 'haiku5.5', 'claude-fable-5-2': 'fable5.2', 'claude-haiku-4-5-20251001': 'haiku4.5',
+    'claude-sonnet-5': 'sonn5', 'claude-opus-5-5[1m]': 'opus5.5', 'claude-3-5-sonnet-20241022': 'sonn3.5',
+    'gpt-5.6-luna': 'luna5.6', 'gpt-6-luna': 'luna6', 'gpt-5.6-sol': 'sol5.6', 'gpt-5.6-terra': 'terra5.6',
+    'gpt-5.4-codex': 'gpt-5.4-codex', 'gpt-6-luna-fast': 'gpt-6-luna-fast', 'claude-newfamily-9': 'claude-newfamily-9',
+  };
+  for (const [id, name] of Object.entries(cases)) assert.equal(chip.shortName(id), name, id);
+  assert.equal(chip.shortName(''), '');
+});
+
 const LOG = { folder: '~/.claude-second', model: 'claude-sonnet-5-5' };
+const FULL = { folder: '~/.claude-second', model: 'claude-sonnet-5-6', effort: 'xhigh', tokens: 293_000, percent: 73, rolls: 0, summaries: 1 };
+const shown = (said, narrow) => plain(chip.parts(said, narrow));
 
 test('a live pane: the folder of its process wins over the log\'s, and the model is the latest reply\'s', () => {
   const said = chip.view({ runsOn: LOG, folder: '~/.claude', live: true });
-  assert.deepEqual(plain(said), { account: 'work', folder: '~/.claude', model: 'Sonnet 5.5', modelId: 'claude-sonnet-5-5', dim: false,
-    source: 'From the running process in the pane. The model is the one on its latest reply.' });
+  assert.deepEqual(plain(said), { account: 'work', folder: '~/.claude', model: 'Sonnet 5.5', short: 'sonn5.5', modelId: 'claude-sonnet-5-5', effort: '', context: '', contextText: '',
+    contextNote: '', rolls: null, summaries: null, dim: false, source: 'From the running process in the pane. The model is the one on its latest reply.' });
   assert.equal(chip.view({ runsOn: LOG, live: true }).source, 'From the session log. The model is the one on its latest reply.', 'a pane that names no process (Codex)');
 });
 
@@ -76,12 +90,61 @@ test('nothing known, no chip: a far machine that reports nothing, or an agent wh
   assert.equal(chip.view({ runsOn: LOG, far: 'sigma-1', live: true }).source, 'As sigma-1 reports it. The model is the one on its latest reply.');
 });
 
-test('a narrow row shows the model alone, or the account while no model is known', () => {
-  const both = chip.view({ runsOn: LOG, live: true });
-  assert.deepEqual(plain(chip.parts(both, false)), { account: 'second', model: 'Sonnet 5.5' });
-  assert.deepEqual(plain(chip.parts(both, true)), { account: '', model: 'Sonnet 5.5' });
-  const fresh = chip.view({ runsOn: { folder: '~/.claude' }, live: true });
-  assert.deepEqual(plain(chip.parts(fresh, true)), { account: 'work', model: '' });
+test('the row: account, short model, effort, context percentage, roll-overs', () => {
+  const said = chip.view({ runsOn: FULL, live: true });
+  assert.deepEqual(shown(said, false), { account: 'second', model: 'sonn5.6', more: 'xhigh · 73% · ↻ 0' });
+  assert.deepEqual([said.contextText, said.contextNote], ['73% · 293k tokens', "as Claude's status line shows it"], 'no total: no record says what the percentage is of');
+  assert.deepEqual([said.rolls, said.summaries], [0, 1]);
+  assert.deepEqual(shown(chip.view({ runsOn: { ...FULL, rolls: 3 }, live: true }), false).more, 'xhigh · 73% · ↻ 3');
+  assert.equal(said.source, 'From the session log. Model, effort and context are as of its latest reply.');
+  assert.equal(chip.label(said), 'Session account second, model Sonnet 5.6, effort xhigh, context 73%, 0 roll-overs. Show details');
+});
+
+test('a narrow row shows the model and the context alone, or the account while no model is known', () => {
+  const both = chip.view({ runsOn: FULL, live: true });
+  assert.deepEqual(shown(both, true), { account: '', model: 'sonn5.6', more: '73%' });
+  const fresh = chip.view({ runsOn: { folder: '~/.claude', rolls: 2 }, live: true });
+  assert.deepEqual(shown(fresh, true), { account: 'work', model: '', more: '' });
+  assert.deepEqual(shown(fresh, false), { account: 'work', model: '', more: '↻ 2' }, 'a successor with no reply yet');
+});
+
+test('a Claude percentage is only ever the one its status line gives: without it the token count is shown', () => {
+  const bare = chip.view({ runsOn: LOG, live: true });
+  assert.deepEqual(shown(bare, false), { account: 'second', model: 'sonn5.5', more: '' }, 'no home supervises it: no roll-over item');
+  assert.deepEqual([bare.context, bare.contextText, bare.rolls, bare.summaries], ['', '', null, null]);
+  const tokens = chip.view({ runsOn: { ...LOG, tokens: 186_400 }, live: true });
+  assert.deepEqual([tokens.context, tokens.contextText, tokens.contextNote], ['186k', '186k tokens', '']);
+  assert.deepEqual(shown(tokens, true).more, '186k');
+  assert.equal(chip.label(tokens), 'Session account second, model Sonnet 5.5, context 186k tokens. Show details', 'a count is read with its unit');
+  const windowed = chip.view({ runsOn: { ...LOG, tokens: 293_000, window: 1_000_000 }, live: true });
+  assert.deepEqual([windowed.context, windowed.contextText, windowed.contextNote], ['293k', '293k tokens', ''], 'never tokens over a window for Claude');
+  assert.equal(chip.view({ runsOn: { ...LOG, percent: 0, tokens: 900 }, live: true }).context, '0%', 'what the status line says');
+  assert.equal(chip.view({ runsOn: { ...LOG, percent: 100 }, live: true }).contextText, '100%');
+  for (const [count, text] of [[640, '640'], [1_000, '1k'], [272_000, '272k'], [999_600, '1M'], [1_250_000, '1.3M']]) {
+    assert.equal(chip.view({ runsOn: { ...LOG, tokens: count }, live: true }).context, text, String(count));
+  }
+  const odd = chip.view({ runsOn: { ...LOG, tokens: -1, percent: '7', window: 'big', rolls: -2, summaries: 1.5 }, live: true });
+  assert.deepEqual([odd.context, odd.rolls, odd.summaries], ['', null, null]);
+});
+
+test('a Codex percentage is the tokens over the window its log records, else the token count', () => {
+  const CODEX = { model: 'gpt-5.6-luna', effort: 'high', tokens: 54_400, window: 272_000, summaries: 0 };
+  const said = chip.view({ runsOn: CODEX, live: true });
+  assert.deepEqual([said.context, said.contextText, said.contextNote], ['20%', '20% · 54k of 272k tokens', 'tokens over the window its log records']);
+  assert.deepEqual([shown(said, false).more, shown(said, true).more], ['high · 20%', '20%']);
+  assert.equal(chip.label(said), 'Session model GPT-5.6 Luna, effort high, context 20%. Show details');
+  assert.equal(chip.view({ runsOn: { ...CODEX, tokens: 272_000 }, live: true }).context, '100%', 'a full window');
+  for (const [change, count] of [[{ window: undefined }, '54k'], [{ window: 0 }, '54k'], [{ window: 'big' }, '54k'], [{ tokens: 300_000 }, '300k']]) {
+    const bare = chip.view({ runsOn: { ...CODEX, ...change }, live: true });
+    assert.deepEqual([bare.context, bare.contextText, bare.contextNote], [count, `${count} tokens`, ''], JSON.stringify(change));
+  }
+  assert.equal(chip.view({ runsOn: { ...CODEX, tokens: undefined }, live: true }).context, '', 'a window alone says nothing');
+});
+
+test('a session no pane runs keeps the last known values', () => {
+  const said = chip.view({ runsOn: FULL, live: false });
+  assert.equal(said.dim, true);
+  assert.deepEqual(shown(said, false).more, 'xhigh · 73% · ↻ 0');
 });
 
 // ---------------------------------------------------------------- the server
@@ -148,6 +211,10 @@ const RUNS = { folder: '~/.claude-second', model: 'claude-opus-5-5' };
 test('a far list keeps the two names a session runs on, cut to their caps, and nothing else of them', () => {
   const list = (runs_on) => shape.shapeList({ api: 1, machine: { id: 'sigma', tier: 'shared' }, rev: 'a'.repeat(16), sessions: [{ id: A, stamp: 'b'.repeat(16), runs_on }] }).value.sessions[0].runs_on;
   assert.deepEqual(list({ ...RUNS, secret: 'no', extra: { deep: 1 } }), RUNS);
+  const whole = { ...RUNS, effort: 'high', tokens: 293_000, percent: 73, window: 1_000_000, rolls: 2, summaries: 0 };
+  assert.deepEqual(list(whole), whole, 'the effort and the counts travel to a near machine');
+  assert.deepEqual(list({ effort: 'e'.repeat(40) }), { effort: 'e'.repeat(16) });
+  assert.deepEqual(list({ effort: 3, tokens: '7', percent: 1000, window: -1, rolls: 1.5, summaries: 1e9 }), {});
   assert.equal(list({ model: 'm'.repeat(500) }).model.length, 120);
   assert.equal(list({ folder: 'f'.repeat(500) }).folder.length, 200);
   assert.deepEqual(list({ folder: 7, model: ['x'] }), {});

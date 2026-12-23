@@ -11,7 +11,7 @@ struct PlanUsageToolbarItem: View {
     let machineLines: [MachineLine]
     private var row: PlanRow? { model.shownRow }
     private var choice: ToolbarShare.Choice {
-        let measurements = Dictionary(uniqueKeysWithValues: PlanUsageShape.allCases.map { ($0, PlanUsageMeasure.width(row, shape: $0)) })
+        let measurements = Dictionary(uniqueKeysWithValues: PlanUsageShape.allCases.map { ($0, PlanUsageMeasure.width(row, shape: $0, multi: model.multi)) })
         let spare = MachineLine.spare(windowWidth: windowWidth)
         let machine: [MachineForm: Double]? = machineLines.isEmpty ? nil : [
             .wide: LinkedMachinesLine.measuredWidth(machineLines, form: .wide, narrow: windowWidth < MachineLine.wideFrom, spare: spare),
@@ -31,40 +31,81 @@ struct PlanUsageToolbarItem: View {
         }
     }
     private var label: some View {
-        let parts = row.map { PlanUsageWords.parts($0, shape: choice.shape, now: Date()) } ?? [.note("reading…")]
-        return HStack(spacing: Space.xs) {
-            ForEach(Array(parts.enumerated()), id: \.offset) { item in partView(item.element) }
-            if model.multi { Image(systemName: "chevron.down").font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary) }
-            if model.state.reading { ProgressView().controlSize(.mini).scaleEffect(0.7) }
+        PlanUsageLabel(row: row, shape: choice.shape, multi: model.multi, reading: model.state.reading)
+            .help(row.map { PlanUsageWords.hover($0, now: Date(), next: model.state.nextAttemptAt, multi: model.multi) } ?? "Reading Claude usage for the first time since Conn opened.")
+            .accessibilityIdentifier("plan-usage")
+            .accessibilityLabel(row.map { "Claude usage, \($0.label.isEmpty ? "no reading" : $0.label)" } ?? "Claude usage")
+            .accessibilityValue(row.map { PlanUsageWords.text(PlanUsageWords.parts($0, shape: .full, now: Date())).replacingOccurrences(of: " ahead", with: " ahead of pace") } ?? "reading…")
+    }
+}
+
+/// What the usage item draws. It keeps its own width, so no figure or window word is ever cut to "…": the toolbar has to give it that width, and a
+/// toolbar short of room gets a shorter shape (`ToolbarShare`), not a squeezed one. The shorter shapes shorten a long account name on purpose.
+struct PlanUsageLabel: View {
+    let row: PlanRow?
+    let shape: PlanUsageShape
+    let multi: Bool
+    let reading: Bool
+    static func parts(_ row: PlanRow?, shape: PlanUsageShape) -> [PlanWidgetPart] {
+        row.map { PlanUsageWords.parts($0, shape: shape, now: Date()) } ?? [.note("reading…")]
+    }
+    static func aheadWords(_ mark: PlanAheadMark) -> String { mark == .word ? "ahead" : "▲" }
+    var body: some View {
+        HStack(spacing: Space.xs) {
+            ForEach(Array(Self.parts(row, shape: shape).enumerated()), id: \.offset) { item in partView(item.element) }
+            if multi { Image(systemName: "chevron.down").font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary).frame(width: PlanUsageType.chevron) }
+            if reading { ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: PlanUsageType.spinner, height: PlanUsageType.spinner) }
         }
-        .font(.system(size: 12)).padding(.horizontal, Space.sm).frame(minHeight: 24)
-        .opacity(model.state.reading && row?.five?.percent != nil ? 0.55 : 1)
+        .font(Font(PlanUsageType.text as CTFont)).padding(.horizontal, Space.sm).frame(minHeight: 24)
+        .fixedSize()
+        .opacity(reading && row?.five?.percent != nil ? 0.55 : 1)
         .background(Capsule().fill(PlanUsageColors.tint(row)))
         .contentShape(Capsule())
-        .help(row.map { PlanUsageWords.hover($0, now: Date(), next: model.state.nextAttemptAt, multi: model.multi) } ?? "Reading Claude usage for the first time since Conn opened.")
-        .accessibilityIdentifier("plan-usage")
-        .accessibilityLabel(row.map { "Claude usage, \($0.label.isEmpty ? "no reading" : $0.label)" } ?? "Claude usage")
-        .accessibilityValue(row.map { PlanUsageWords.text(PlanUsageWords.parts($0, shape: .full, now: Date())).replacingOccurrences(of: " ahead", with: " ahead of pace") } ?? "reading…")
     }
     @ViewBuilder private func partView(_ part: PlanWidgetPart) -> some View {
         switch part {
-        case .name(let s): Text(s).fontWeight(.medium).foregroundStyle(.secondary)
+        case .name(let s): Text(s).font(Font(PlanUsageType.name as CTFont)).foregroundStyle(.secondary)
         case .window(let label, let value, let dot, let hollow, let tone, let ahead):
             HStack(spacing: Space.xs) {
-                if let dot { Circle().fill(PlanUsageColors.dot(dot)).frame(width: 8, height: 8) }
-                else if hollow { Circle().stroke(Color(nsColor: .tertiaryLabelColor), lineWidth: 1.5).frame(width: 8, height: 8) }
+                if let dot { filled(dot) }
+                else if hollow { ring }
                 Text(label).foregroundStyle(.secondary)
-                Text(value).fontWeight(.semibold).monospacedDigit().foregroundStyle(tone == .bad ? PlanUsageColors.redText : tone == .warn ? PlanUsageColors.amber : (tone == .muted ? Color.secondary : Color.primary))
-                if let ahead { Text(ahead == .word ? "ahead" : "▲").font(.system(size: 10, weight: .semibold)).foregroundStyle(PlanUsageColors.amber).padding(.horizontal, 4).background(Capsule().fill(PlanUsageColors.aheadFill)) }
+                Text(value).font(Font(PlanUsageType.value as CTFont)).foregroundStyle(tone == .bad ? PlanUsageColors.redText : tone == .warn ? PlanUsageColors.amber : (tone == .muted ? Color.secondary : Color.primary))
+                if let ahead { tag(Self.aheadWords(ahead)) }
             }
         case .marker(let level, let hollow):
-            if hollow { Circle().stroke(Color(nsColor: .tertiaryLabelColor), lineWidth: 1.5).frame(width: 8, height: 8) }
-            else if let level { Circle().fill(PlanUsageColors.dot(level)).frame(width: 8, height: 8) }
-        case .limit(let label, let back): HStack(spacing: Space.xs) { Circle().fill(PlanUsageColors.dot(.bad)).frame(width: 8, height: 8); Text([label, back].compactMap { $0 }.joined(separator: " ")).foregroundStyle(PlanUsageColors.redText) }
-        case .oldTag(let s): Text(s).font(.system(size: 10, weight: .semibold)).foregroundStyle(PlanUsageColors.amber).padding(.horizontal, 4).background(Capsule().fill(PlanUsageColors.aheadFill))
+            if hollow { ring }
+            else if let level { filled(level) }
+        case .limit(let label, let back): Text([label, back].compactMap { $0 }.joined(separator: " ")).foregroundStyle(PlanUsageColors.redText)
+        case .oldTag(let s): tag(s)
         case .note(let s): Text(s).foregroundStyle(.secondary)
         }
     }
+    private func filled(_ level: PlanLevel) -> some View { Circle().fill(PlanUsageColors.dot(level)).frame(width: PlanUsageType.dot, height: PlanUsageType.dot) }
+    private var ring: some View { Circle().stroke(Color(nsColor: .tertiaryLabelColor), lineWidth: 1.5).frame(width: PlanUsageType.dot, height: PlanUsageType.dot) }
+    private func tag(_ words: String) -> some View {
+        Text(words).font(Font(PlanUsageType.tag as CTFont)).foregroundStyle(PlanUsageColors.amber).padding(.horizontal, Space.xs).background(Capsule().fill(PlanUsageColors.aheadFill))
+    }
+}
+
+/// The fonts and fixed sizes the usage item is drawn with. `PlanUsageMeasure` adds up the same ones, so the width the toolbar shares out is the width drawn.
+enum PlanUsageType {
+    static let text = NSFont.systemFont(ofSize: 12)
+    static let name = NSFont.systemFont(ofSize: 12, weight: .medium)
+    static let value = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+    static let tag = NSFont.systemFont(ofSize: 10, weight: .semibold)
+    static let dot: CGFloat = 8
+    static let chevron: CGFloat = 10
+    static let spinner: CGFloat = 10
+}
+
+/// A title bar item that takes a share of the room at the right: the machine line and the usage item. It is drawn again when the usage model or
+/// Focus changes, so the two always take the same share. The window's view observes neither of them.
+struct SharedToolbarItem<Content: View>: View {
+    @ObservedObject var usage: PlanUsageModel
+    @ObservedObject var focus: FocusCoordinator
+    let content: () -> Content
+    var body: some View { content() }
 }
 
 private enum PlanUsageColors {
@@ -115,14 +156,27 @@ struct PlanUsageList: View {
     }
 }
 
-enum PlanUsageMeasure {
-    static func width(_ row: PlanRow?, shape: PlanUsageShape) -> Double {
-        let parts = row.map { PlanUsageWords.parts($0, shape: shape, now: Date()) } ?? [.note("reading…")]
-        let text = PlanUsageWords.text(parts)
-        let marks = parts.reduce(0.0) { total, part in
-            guard case .window(_, _, let dot, let hollow, _, let ahead) = part else { return total }
-            return total + (dot != nil || hollow ? 12 : 0) + (ahead == nil ? 0 : 8)
-        }
-        return Double((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width) + 16 + marks + Double(max(0, parts.count - 1) * 4)
+/// How wide `PlanUsageLabel` draws, from its parts. Room for the spinner is counted whether or not a read runs now, so a read does not change the shape.
+@MainActor enum PlanUsageMeasure {
+    static func width(_ row: PlanRow?, shape: PlanUsageShape, multi: Bool) -> Double {
+        var widths = PlanUsageLabel.parts(row, shape: shape).map { partWidth($0) }
+        if multi { widths.append(PlanUsageType.chevron) }
+        widths.append(PlanUsageType.spinner)
+        return widths.reduce(0, +) + Double(widths.count - 1) * Space.xs + 2 * Space.sm
     }
+    private static func partWidth(_ part: PlanWidgetPart) -> Double {
+        switch part {
+        case .name(let s): return text(s, PlanUsageType.name)
+        case .window(let label, let value, let dot, let hollow, _, let ahead):
+            let mark: Double = dot != nil || hollow ? PlanUsageType.dot + Space.xs : 0
+            let tag: Double = ahead.map { Space.xs + tagWidth(PlanUsageLabel.aheadWords($0)) } ?? 0
+            return mark + text(label, PlanUsageType.text) + Space.xs + text(value, PlanUsageType.value) + tag
+        case .marker: return PlanUsageType.dot
+        case .limit(let label, let back): return text([label, back].compactMap { $0 }.joined(separator: " "), PlanUsageType.text)
+        case .oldTag(let s): return tagWidth(s)
+        case .note(let s): return text(s, PlanUsageType.text)
+        }
+    }
+    private static func tagWidth(_ words: String) -> Double { text(words, PlanUsageType.tag) + 2 * Space.xs }
+    private static func text(_ words: String, _ font: NSFont) -> Double { Double((words as NSString).size(withAttributes: [.font: font]).width).rounded(.up) }
 }

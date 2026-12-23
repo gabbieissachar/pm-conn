@@ -36,7 +36,7 @@ import ConnReader
         report("fixture usage stays out of a live source", !model.planUsage.usesLiveSource, "usesLiveSource=\(model.planUsage.usesLiveSource)")
         let baselineVisible = base.allSatisfy(\.visible)
         report("one usage item is visible and stays before the five tools", base.count == plain + 1 && baselineVisible && base.suffix(5).allSatisfy { $0.minX >= base[base.count - 6].maxX }, "items=\(base.map(\.text))")
-        let widths = Dictionary(uniqueKeysWithValues: PlanUsageShape.allCases.map { ($0, PlanUsageMeasure.width(row, shape: $0)) })
+        let widths = Dictionary(uniqueKeysWithValues: PlanUsageShape.allCases.map { ($0, PlanUsageMeasure.width(row, shape: $0, multi: model.planUsage.multi)) })
         let up = MachineLine.lines([MachineStatus(id: "sigma", label: "sigma-1", sessions: 1)])
         if !saved.focusActive {
             for width in [1500.0, 1300.0, 1200.0, 1100.0, 1000.0] {
@@ -62,12 +62,16 @@ import ConnReader
                             let free = ToolbarShare.free(windowWidth: width, viewButtons: viewButtons, focusRunning: focusRunning)
                             let expected = ToolbarShare.choose(free: free, windowWidth: width, machine: machineWidths, shapes: widths)
                             let noOverflow = all.allSatisfy(\.visible)
-                            let correctWidth = usageItem.map { $0.width >= (widths[view.selectedShape] ?? .infinity) - 2 } == true
+                            let drawn = Double(NSHostingView(rootView: view).fittingSize.width)
+                            let correctWidth = usageItem.map { abs(Double($0.width) - drawn) <= 3 } == true
                             let correctMachine = !linked || machineItem.map { item in
                                 let expectedWidth = machineWidths?[expected.machine ?? .dot] ?? .infinity
                                 return abs(item.width - expectedWidth) <= 3 && (expected.machine != .dot || item.width <= 26)
                             } == true
-                            report("\(tag): real toolbar keeps the chosen shape and machine form visible", noOverflow && correctWidth && correctMachine,
+                            // Neither item draws over its neighbour.
+                            let nextItem = all.indices.contains(usageIndex + 1) ? all[usageIndex + 1] : nil
+                            let apart = usageItem.flatMap { usage in nextItem.map { usage.maxX <= $0.minX + 0.5 && (machineItem.map { $0.maxX <= usage.minX + 0.5 } ?? true) } } == true
+                            report("\(tag): real toolbar keeps the chosen shape and machine form visible", noOverflow && correctWidth && correctMachine && apart,
                                    "shape=\(view.selectedShape) machine=\(expected.machine.map { String(describing: $0) } ?? "none") usage=\(usageItem?.text ?? "missing") linked=\(machineItem?.text ?? "none")")
                         }
                     }
@@ -126,6 +130,107 @@ import ConnReader
             }
             report("plan usage pictures were written", pictures == 7, "pictures=\(pictures)/7 directory=\(directory.lastPathComponent)")
         }
+        if !saved.focusActive { await drawnWhole(model: model, win: win, report: report, wait: wait) }
+        if !saved.focusActive { await longestWords(model: model, win: win, report: report, wait: wait) }
         _ = wait
+    }
+
+    /// The real toolbar with a machine line, accounts that do not have the same windows and reads that stay open. The usage item is as wide as what it
+    /// draws, so no figure is cut to "…", and the machine line has the form the two were planned with. The window gets narrower and then
+    /// wider again, because the toolbar once kept an item's old width when only the item's shape changed.
+    private static func drawnWhole(model: AppModel, win: NSWindow, report: (String, Bool, String) -> Void, wait: (Double) async -> Void) async {
+        let shots = ProcessInfo.processInfo.environment["CONN_UI_CHECK_SHOT_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        model.agentViewEnabled = false; model.privacy = false; model.appearance = .light
+        model.machineLines = MachineLine.lines([MachineStatus(id: "sigma", label: "sigma-1", sessions: 9)])
+        for (shown, alone) in [("second", false), ("second", true), ("team", false)] {
+            model.planUsage.disable()
+            AppModel.defaults.removeObject(forKey: PlanUsageModel.shownKey)
+            let all = PlanUsageFixtures.uneven(now: Date()).accounts
+            let accounts = all.filter { $0.id == shown } + (alone ? [] : all.filter { $0.id != shown })
+            let source = HeldPlanSource(.report(PlanReport(accounts: accounts, receivedAt: Date())))
+            func measure(_ state: String, _ width: Double, picture: Bool = false) async {
+                await wait(1.0)
+                let items = ToolbarCheck.items(win)
+                let usage = items.dropLast(5).last, line = items.dropLast(6).last, next = items.dropLast(4).last
+                let view = PlanUsageToolbarItem(model: model.planUsage, windowWidth: width, viewButtons: model.viewPolicy.modes.count,
+                                                focusRunning: false, machineLines: model.machineLines)
+                let drawn = Double(NSHostingView(rootView: view).fittingSize.width)
+                let planned = LinkedMachinesLine.measuredWidth(model.machineLines, form: view.machineForm, narrow: width < MachineLine.wideFrom, spare: MachineLine.spare(windowWidth: width))
+                let tag = "usage whole \(shown) \(alone ? "alone" : "among others") \(Int(width)) \(state)"
+                let said = "item=\(usage.map { String(format: "%.1f", Double($0.width)) } ?? "missing") drawn=\(String(format: "%.1f", drawn)) shape=\(view.selectedShape) line=\(line.map { String(format: "%.1f", Double($0.width)) } ?? "missing") planned=\(String(format: "%.1f", planned)) machine=\(view.machineForm)"
+                report("\(tag): the item is as wide as what it draws and is in the bar", usage.map { abs(Double($0.width) - drawn) <= 3 } == true && items.allSatisfy(\.visible), said)
+                report("\(tag): the machine line has the form it was planned with", line.map { abs(Double($0.width) - planned) <= 3 } == true, said)
+                let apart = line.flatMap { line in usage.flatMap { usage in next.map { line.maxX <= usage.minX + 0.5 && usage.maxX <= $0.minX + 0.5 } } } == true
+                report("\(tag): neither item draws over its neighbour", apart, "line=\(line?.text ?? "missing") usage=\(usage?.text ?? "missing") next=\(next?.text ?? "missing")")
+                if picture, let shots {
+                    await Capture.window(to: shots.appendingPathComponent("whole-\(shown)-\(alone ? "alone" : "multi")-\(Int(width))-\(state.replacingOccurrences(of: " ", with: "-")).png"), webSnapshots: false)
+                }
+            }
+            win.setContentSize(NSSize(width: 1500, height: 700))
+            model.planUsage.enable(source: source, windowVisible: { true })
+            await measure("first read", 1500)
+            source.release(); await model.planUsage.awaitRead()
+            await measure("read", 1500, picture: true)
+            model.planUsage.readNow()
+            await measure("reading again", 1500, picture: true)
+            source.release(); await model.planUsage.awaitRead()
+            await measure("read again", 1500)
+            for width in [1300.0, 1200.0, 1100.0, 1000.0, 1100.0, 1200.0, 1300.0, 1500.0] {
+                win.setContentSize(NSSize(width: width, height: 700))
+                await measure("idle", width, picture: width == 1000 || width == 1300)
+                model.planUsage.readNow()
+                await measure("reading", width, picture: width == 1000)
+                source.release(); await model.planUsage.awaitRead()
+            }
+        }
+        // Choosing another account changes what there is room for, and nothing else in the window changes with it.
+        win.setContentSize(NSSize(width: 1300, height: 700)); await wait(1.0)
+        for id in ["second", "team", "second"] {
+            model.planUsage.choose(id); await wait(1.0)
+            let items = ToolbarCheck.items(win)
+            let usage = items.dropLast(5).last, line = items.dropLast(6).last
+            let view = PlanUsageToolbarItem(model: model.planUsage, windowWidth: 1300, viewButtons: model.viewPolicy.modes.count, focusRunning: false, machineLines: model.machineLines)
+            let drawn = Double(NSHostingView(rootView: view).fittingSize.width)
+            let planned = LinkedMachinesLine.measuredWidth(model.machineLines, form: view.machineForm, narrow: false, spare: MachineLine.spare(windowWidth: 1300))
+            report("usage chose \(id): both items follow", usage.map { abs(Double($0.width) - drawn) <= 3 } == true && line.map { abs(Double($0.width) - planned) <= 3 } == true && items.allSatisfy(\.visible),
+                   "item=\(usage.map { String(format: "%.1f", Double($0.width)) } ?? "missing") drawn=\(String(format: "%.1f", drawn)) line=\(line.map { String(format: "%.1f", Double($0.width)) } ?? "missing") planned=\(String(format: "%.1f", planned)) machine=\(view.machineForm)")
+        }
+    }
+
+    /// The states with the longest words in the narrowest toolbar: a window of 1,000 pt, Focus running, three view buttons and a machine line.
+    /// No shape may fit there; the item must still be in the bar and draw over nothing.
+    private static func longestWords(model: AppModel, win: NSWindow, report: (String, Bool, String) -> Void, wait: (Double) async -> Void) async {
+        let shots = ProcessInfo.processInfo.environment["CONN_UI_CHECK_SHOT_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let now = Date()
+        func account(_ id: String, five: Double, week: Double) -> PlanAccount {
+            PlanAccount(id: id, label: id, primary: false, five: PlanWindow(kind: .fiveHour, percentUsed: five, resetsAt: now.addingTimeInterval(3600)),
+                        week: PlanWindow(kind: .week, percentUsed: week, resetsAt: now.addingTimeInterval(3 * 86400)), readAt: now)
+        }
+        let limit = PlanReport(accounts: [account("team", five: 42, week: 100), account("other", five: 10, week: 10)], receivedAt: now)
+        let failed = PlanReadOutcome.failed(PlanFailure(reason: "offline", rateLimited: false))
+        let states: [(String, [PlanReadOutcome])] = [("limit", [.report(limit)]), ("old", [.report(PlanUsageFixtures.mixed(now: now)), failed]), ("unread", [failed])]
+        model.privacy = false; model.appearance = .light; model.agentViewEnabled = true
+        model.machineLines = MachineLine.lines([MachineStatus(id: "sigma", label: "sigma-1", sessions: 9)])
+        model.focus.start(minutes: 180); await model.focus.settled()
+        win.setContentSize(NSSize(width: 1000, height: 700))
+        for (name, script) in states {
+            model.planUsage.disable()
+            AppModel.defaults.removeObject(forKey: PlanUsageModel.shownKey)
+            model.planUsage.enable(source: ScriptedPlanSource(script), windowVisible: { true })
+            await model.planUsage.awaitRead()
+            if script.count > 1 { model.planUsage.readNow(); await model.planUsage.awaitRead() }
+            await wait(1.2)
+            let items = ToolbarCheck.items(win)
+            let usage = items.dropLast(5).last, line = items.dropLast(6).last, next = items.dropLast(4).last, before = items.dropLast(7).last
+            let view = PlanUsageToolbarItem(model: model.planUsage, windowWidth: 1000, viewButtons: model.viewPolicy.modes.count, focusRunning: true, machineLines: model.machineLines)
+            let drawn = Double(NSHostingView(rootView: view).fittingSize.width)
+            let apart = before.flatMap { before in line.flatMap { line in usage.flatMap { usage in next.map {
+                before.maxX <= line.minX + 0.5 && line.maxX <= usage.minX + 0.5 && usage.maxX <= $0.minX + 0.5 } } } } == true
+            report("usage longest words, \(name): the item is whole, in the bar and over nothing", usage.map { abs(Double($0.width) - drawn) <= 3 } == true && items.allSatisfy(\.visible) && apart,
+                   "drawn=\(String(format: "%.1f", drawn)) shape=\(view.selectedShape) machine=\(view.machineForm) items=\(items.map(\.text))")
+            if let shots { await Capture.window(to: shots.appendingPathComponent("longest-\(name).png"), webSnapshots: false) }
+        }
+        model.focus.stopEarly(); await model.focus.settled()
+        model.agentViewEnabled = false
     }
 }

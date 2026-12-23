@@ -1218,7 +1218,8 @@ class EmbeddedPageOff(Writing):
         self.assertGreater(page, 0)
         self.assertLess(abs((on_bytes - off_bytes) - page), 64, "the difference is the page (and a few bytes: the two builds' stamps are not the same length)")
         written = sum(path.stat().st_size for path in off_folder.rglob("*") if path.is_file() and not path.name.endswith(".lock") and "parsed" not in path.relative_to(off_folder).parts)
-        self.assertGreaterEqual(off_bytes, written - sum((off_folder / n).stat().st_size for n in ("pane-labels.json",) if (off_folder / n).is_file()), "everything in the folder was counted")
+        built = ("pane-labels.json", builder.HOME_WATCH)  # written by the build itself, before the count here starts
+        self.assertGreaterEqual(off_bytes, written - sum((off_folder / n).stat().st_size for n in built if (off_folder / n).is_file()), "everything in the folder was counted")
         self.assertRegex(on_line, r"^Bytes written: %d in \d+ files \(embedded page written; page \d+, live \d+, parsed \d+, tool output \d+, other \d+\)$" % on_bytes)
         self.assertRegex(off_line, r"^Bytes written: %d in \d+ files \(embedded page off; page 0, live \d+, parsed \d+, tool output \d+, other \d+\)$" % off_bytes)
         kinds = lambda line: {name: int(size) for name, size in re.findall(r"(page|live|parsed|tool output|other) (\d+)", line.split(";", 1)[1])}

@@ -235,10 +235,10 @@ class Document:
 class Thread:
     """One conversation as the page shows it, kept (see the module's text)."""
 
-    __slots__ = ("key", "reads", "head", "turns", "agent", "runs_on", "leader", "documents", "activity", "ids", "newest", "has_outputs", "stats", "entry", "glance", "docs_lite", "named", "md", "sheet", "live",
+    __slots__ = ("key", "reads", "head", "turns", "agent", "runs_on", "cwd", "replied", "leader", "documents", "activity", "ids", "newest", "has_outputs", "stats", "entry", "glance", "docs_lite", "named", "md", "sheet", "live",
                  "newest_parts", "newest_docs", "newest_live")
 
-    def __init__(self, key: tuple, reads: Reads, session: dict, documents: dict[str, dict], has_outputs: bool, sheet: "builder.LiveSheet | None" = None) -> None:
+    def __init__(self, key: tuple, reads: Reads, session: dict, log: dict, documents: dict[str, dict], has_outputs: bool, sheet: "builder.LiveSheet | None" = None) -> None:
         exchanges = session["exchanges"]
         self.key, self.reads = key, reads
         # The start of its JSON, up to where its turns begin; the pane, the leader's task files and the rest follow them (build).
@@ -247,7 +247,9 @@ class Thread:
         self.turns = b"[" + b",".join(pieces) + b"]"
         self.newest_parts = builder.newest_parts(exchanges, pieces, encode)  # what the phone's first look at a long conversation is made of (build_prototype, "The newest object")
         self.agent = session.get("agent")  # "copilot" for a Copilot session, else absent: after the turns and before the leader, as thread_session adds it
-        self.runs_on = session.get("runs_on")  # the account folder and model (build_prototype.runs_on): in the page's payload and the index entry, never in the object
+        self.runs_on = session.get("runs_on")  # what the log says it runs on (build_prototype.runs_on): in the page's payload and the index entry, never in the object
+        # The newest log's working folder, which a Firstmate home is found from, and when its latest reply was written (supervision): what that home records is read by each build.
+        self.cwd, self.replied = log["cwd"], log.get("model_at")
         self.leader = session.get("leader")
         self.documents = [Document(record) for record in documents.values()]
         self.activity = max((e["reply_at"] or e["at"] or 0) for e in exchanges) if exchanges else 0
@@ -289,7 +291,7 @@ def derive(home: dict, chain: list[Path], parent: Path | None, cache: Path, key:
         documents = builder.attach_documents([session], html=True, images=True)
     outputs = tool_steps.take_outputs(session["exchanges"])
     sheet = builder.session_sheet(chain, cache, session)  # outside the recording, as the logs above are: the reader's own cache files are not what the page is made of
-    return (Thread(key, reads, session, documents, bool(outputs), sheet),
+    return (Thread(key, reads, session, loaded[chain[-1]], documents, bool(outputs), sheet),
             plain({"outputs": outputs}).encode("utf-8", "replace") if outputs else None)
 
 
@@ -488,11 +490,15 @@ def build(args: argparse.Namespace) -> Built:
 
     # Chosen sessions read newest activity first; a tie keeps the list's order.
     order = sorted(range(len(kept)), key=lambda number: kept[number].activity, reverse=True)
+    # What a session's supervising home records of it changes with no log changing, so it is read by every build, outside the kept conversation.
+    records = builder.supervision.Homes([home["home"] for home in homes])
+    running = [records.with_facts(thread.runs_on, thread.newest, thread.cwd, thread.replied) for thread in kept]
+    builder.write_home_watch(out_dir, records.watch_list())
     sessions: list[bytes] = []
     for number in order:
         thread = kept[number]
         sessions += [b"," if sessions else b"", thread.head, thread.turns,
-                     (b',"agent":' + encode(thread.agent) if thread.agent else b"") + (b',"runs_on":' + encode(thread.runs_on) if thread.runs_on else b"")
+                     (b',"agent":' + encode(thread.agent) if thread.agent else b"") + (b',"runs_on":' + encode(running[number]) if running[number] else b"")
                      + (b',"leader":' + encode(leaders[number]) if leaders[number] else b"")
                      + b',"pane":' + encode(builder.tab_pane(labels, thread.ids))
                      + (b',"pane_session":' + encode(owner) if (owner := builder.pane_owner(labels, thread.ids)) else b"")
@@ -532,7 +538,8 @@ def build(args: argparse.Namespace) -> Built:
             if thread.newest_live is None or thread.newest_live[0] != extra:
                 thread.newest_live = (extra, builder.LiveNewest(builder.newest_pieces(thread.newest_parts, thread.head, extra), thread.newest_parts.start))
             first_look = thread.newest_live[1]
-        lite.append(builder.LiveConversation(thread.entry, thread.glance, labels.get(thread.newest), bool(reopened & set(thread.ids)),
+        entry = thread.entry if running[number] is thread.runs_on else {**thread.entry, "runs_on": running[number]}
+        lite.append(builder.LiveConversation(entry, thread.glance, labels.get(thread.newest), bool(reopened & set(thread.ids)),
                                              [thread.head, thread.turns, tail], thread.live[1], thread.sheet, first_look))
     built.live = builder.LiveBuild(started, since, [home["id"] for home in homes], closed, lite, md_files)
     built.files = [(builder.HTML_FILES, json.dumps({d.key: d.path for d in documents.values() if d.kind == "html"})),

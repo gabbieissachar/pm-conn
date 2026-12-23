@@ -869,7 +869,8 @@ class ParsedLogTest(unittest.TestCase):
         first, parsed = self.parse()
         self.assertEqual(parsed, 1)
         fresh = json.loads(json.dumps(builder.session_exchanges(builder.read_jsonl(self.log))))
-        self.assertEqual(first, {"exchanges": fresh, "first_time": builder.iso_to_epoch(stamp(0)), "cwd": "/repo", "model": ""})  # these replies name no model
+        self.assertEqual(first, {"exchanges": fresh, "first_time": builder.iso_to_epoch(stamp(0)), "cwd": "/repo",
+                                 "model": "", "effort": "", "tokens": None, "summaries": 0})  # these replies name no model
         again, parsed = self.parse()
         self.assertEqual((again, parsed), (first, 0))
 

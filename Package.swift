@@ -74,6 +74,8 @@ let package = Package(
         .testTarget(name: "ConnTerminalTests", dependencies: ["ConnCore", "ConnTerminal"]),
         .testTarget(name: "ConnReaderTests", dependencies: ["ConnReader", "ConnDictation"]),
         .testTarget(name: "ConnDictationTests", dependencies: ["ConnDictation", "ConnCore"]),
+        // What the app itself draws and measures, hosted without a window (the plan usage item of the title bar).
+        .testTarget(name: "ConnTests", dependencies: ["Conn", "ConnCore", "ConnReader"]),
     ]
 )
 

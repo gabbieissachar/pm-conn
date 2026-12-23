@@ -6,7 +6,7 @@ public struct QuotaAxiSource: PlanUsageSource {
     private let runner: QuotaAxiRunner
     private let homeFolder: String
     private let clock: @Sendable () -> Date
-    public init(runner: QuotaAxiRunner = QuotaAxiRunner(), homeFolder: String = NSHomeDirectory(), clock: @escaping @Sendable () -> Date = Date.init) {
+    public init(runner: QuotaAxiRunner = QuotaAxiRunner(), homeFolder: String = NSHomeDirectory(), clock: @escaping @Sendable () -> Date = { Date() }) {
         self.runner = runner; self.homeFolder = homeFolder; self.clock = clock
     }
     public func read() async -> PlanReadOutcome {
@@ -36,10 +36,37 @@ public final class ScriptedPlanSource: PlanUsageSource, @unchecked Sendable {
     public var reads: Int { lock.lock(); defer { lock.unlock() }; return index }
     public func read() async -> PlanReadOutcome {
         if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+        return next()
+    }
+    /// The next scripted outcome. Not async, so it may take the lock.
+    private func next() -> PlanReadOutcome {
         lock.lock(); defer { lock.unlock() }
         guard !script.isEmpty else { return .failed(PlanFailure(reason: "no scripted reading", rateLimited: false)) }
         let item = script[min(index, script.count - 1)]; index += 1
         if !repeatLast && index > script.count { return .failed(PlanFailure(reason: "script ended", rateLimited: false)) }
         return item
+    }
+}
+
+/// A stand-in whose reads stay open until `release`, so a check can look at the bar while Conn is reading. A `release` with no read waiting is kept for the next one.
+public final class HeldPlanSource: PlanUsageSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private let outcome: PlanReadOutcome
+    private var waiting: [CheckedContinuation<PlanReadOutcome, Never>] = []
+    private var spare = 0
+    public init(_ outcome: PlanReadOutcome) { self.outcome = outcome }
+    public func release() {
+        lock.lock()
+        let held = waiting.isEmpty ? nil : waiting.removeFirst()
+        if held == nil { spare += 1 }
+        lock.unlock()
+        held?.resume(returning: outcome)
+    }
+    public func read() async -> PlanReadOutcome {
+        await withCheckedContinuation { c in
+            lock.lock()
+            if spare > 0 { spare -= 1; lock.unlock(); c.resume(returning: outcome) }
+            else { waiting.append(c); lock.unlock() }
+        }
     }
 }

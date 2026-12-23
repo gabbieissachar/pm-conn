@@ -800,7 +800,7 @@ __HEAD_HOSTED__
   .dock-acts .count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .dock-acts .count.bad { color: var(--open); font-weight: 600; }
   .dock-acts button { border: 0; background: none; color: var(--muted); font-size: 12px; padding: 0 2px; }
-  /* The session chip (sessionchip.js): which account and model the session in the box runs. Information, not a control: quieter than the dictation chip, never
+  /* The session chip (sessionchip.js): what the session in the box runs (account, model, effort, context, roll-overs). Information, not a control: quieter than the dictation chip, never
      shrunk or wrapped (the status text is what gives way), dashed and dimmed when no pane runs the session. Its card sits above the row. */
   .dock-acts { position: relative; }
   .dock-acts button.runs-chip { flex: none; align-self: center; position: relative; border: 1px solid var(--line); border-radius: 6px; background: var(--wash); padding: 0 7px; font-size: 11.5px; line-height: 18px; white-space: nowrap; cursor: default; }
@@ -810,13 +810,15 @@ __HEAD_HOSTED__
   .runs-chip b { font-weight: 600; color: var(--ink); }
   /* A model id the page cannot shorten is shown as written, and cut here so it cannot push Copy off the row; the card has all of it. */
   .runs-model { display: inline-block; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; vertical-align: top; }
-  .runs-card { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 3; box-sizing: border-box; width: max-content; min-width: min(230px, 100%); max-width: min(300px, 100%); background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; box-shadow: 0 8px 24px rgb(0 0 0 / .14); font-size: 13px; line-height: 1.45; white-space: normal; }
+  .runs-more { white-space: pre; font-variant-numeric: tabular-nums; }
+  .runs-card { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 3; box-sizing: border-box; width: max-content; min-width: min(230px, 100%); max-width: min(300px, 100%); background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; box-shadow: 0 8px 24px rgb(0 0 0 / .14); font-size: 13px; line-height: 1.45; white-space: normal; overflow-y: auto; overscroll-behavior: contain; }
   .runs-card dl { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; }
   .runs-card dt { color: var(--muted); }
   .runs-card dd { margin: 0; overflow-wrap: anywhere; }
   .runs-card [hidden] { display: none; }
   .runs-card dd span { display: block; }
   .runs-card dd span + span { font: 12px/1.45 var(--mono); color: var(--muted); }
+  .runs-card dd span + span.runs-note { font-family: var(--sans); }
   .runs-card .runs-src { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
   .dock-worker { font-size: 12px; color: var(--ask); }
   .dock-row { display: flex; gap: 6px; align-items: flex-end; margin-top: 4px; }
@@ -1132,7 +1134,7 @@ __HEAD_HOSTED__
     <div class="dock-line" id="dock-line" aria-live="polite"></div>
   </div>
   <div class="dock-note" id="dock-note" hidden></div>
-  <div class="dock-acts"><span class="why" id="dock-status" aria-live="polite"></span><button class="alt retry" id="dock-retry" type="button" hidden title="Send the same message again with the same send id: if the first try landed, nothing is typed twice">Retry</button><span class="count" id="dock-count" hidden></span><button id="dock-preview-toggle" type="button" aria-controls="dock-preview" hidden>Exact text</button><button class="runs-chip" id="dock-runs" type="button" hidden aria-label="Account and model" aria-expanded="false" aria-controls="dock-runs-card"><b id="dock-runs-account"></b><span id="dock-runs-sep"></span><span class="runs-model" id="dock-runs-model"></span></button><button id="dock-copy" type="button" title="Copy the message">Copy</button><div class="runs-card" id="dock-runs-card" role="group" aria-label="Session account and model" hidden><dl><dt id="dock-runs-account-term">Account</dt><dd id="dock-runs-account-row"><span id="dock-runs-card-account"></span><span id="dock-runs-card-folder"></span></dd><dt id="dock-runs-model-term">Model</dt><dd id="dock-runs-model-row"><span id="dock-runs-card-model"></span><span id="dock-runs-card-id"></span></dd></dl><div class="runs-src" id="dock-runs-source"></div></div></div>
+  <div class="dock-acts"><span class="why" id="dock-status" aria-live="polite"></span><button class="alt retry" id="dock-retry" type="button" hidden title="Send the same message again with the same send id: if the first try landed, nothing is typed twice">Retry</button><span class="count" id="dock-count" hidden></span><button id="dock-preview-toggle" type="button" aria-controls="dock-preview" hidden>Exact text</button><button class="runs-chip" id="dock-runs" type="button" hidden aria-label="Session details" aria-expanded="false" aria-controls="dock-runs-card"><b id="dock-runs-account"></b><span id="dock-runs-sep"></span><span class="runs-model" id="dock-runs-model"></span><span class="runs-more" id="dock-runs-more"></span></button><button id="dock-copy" type="button" title="Copy the message">Copy</button><div class="runs-card" id="dock-runs-card" role="group" aria-label="Session details" hidden><dl><dt id="dock-runs-account-term">Account</dt><dd id="dock-runs-account-row"><span id="dock-runs-card-account"></span><span id="dock-runs-card-folder"></span></dd><dt id="dock-runs-model-term">Model</dt><dd id="dock-runs-model-row"><span id="dock-runs-card-model"></span><span id="dock-runs-card-id"></span></dd><dt id="dock-runs-effort-term">Effort</dt><dd id="dock-runs-effort-row"></dd><dt id="dock-runs-context-term">Context</dt><dd id="dock-runs-context-row"><span id="dock-runs-card-context"></span><span class="runs-note" id="dock-runs-context-note"></span></dd><dt id="dock-runs-rolls-term">Roll-overs</dt><dd id="dock-runs-rolls-row"><span id="dock-runs-card-rolls"></span><span class="runs-note">restarts with a handoff note</span></dd><dt id="dock-runs-summaries-term">Summaries</dt><dd id="dock-runs-summaries-row"><span id="dock-runs-card-summaries"></span><span class="runs-note">times it shortened its own history</span></dd></dl><div class="runs-src" id="dock-runs-source"></div></div></div>
   <div class="dock-worker" id="dock-worker" hidden>This is a worker. Firstmate only sees direct messages at its next review.</div>
   <div class="dock-thumbs" id="dock-thumbs" role="group" aria-label="Photos to send" hidden></div>
   <input type="file" id="dock-file" accept="image/*" multiple hidden>
@@ -4783,8 +4785,8 @@ __HEAD_HOSTED__
     document.documentElement.style.setProperty("--dock-h", bar.offsetHeight + "px");
     placeNewReply();
   }
-  // The session chip (sessionchip.js): the account is the folder of the process in the live pane, else of the session's log; the model is the one on the log's
-  // latest reply (the build's `runs_on`). A session of another machine is as that machine's node listed it.
+  // The session chip (sessionchip.js): the account is the folder of the process in the live pane, else of the session's log; the model, effort and context are those
+  // of the log's latest reply, and the roll-overs are the supervising home's (the build's `runs_on`). A session of another machine is as that machine's node listed it.
   const runs = { sid: null, pinned: false, over: false, leave: 0, shown: false };
   function paintRuns(session) {
     const chip = dock("runs");
@@ -4803,6 +4805,9 @@ __HEAD_HOSTED__
     dom.hidden(dock("runs-sep"), !shown.account || !shown.model);
     dom.text(dock("runs-model"), shown.model);
     dom.hidden(dock("runs-model"), !shown.model);
+    const more = shown.more && (shown.account || shown.model ? " · " : "") + shown.more;
+    dom.text(dock("runs-more"), more);
+    dom.hidden(dock("runs-more"), !more);
     chip.classList.toggle("dim", said.dim);
     dom.attr(chip, "aria-label", sessionChip.label(said));
     for (const part of ["account-term", "account-row"]) dom.hidden(dock("runs-" + part), !said.account);
@@ -4812,12 +4817,25 @@ __HEAD_HOSTED__
     dom.text(dock("runs-card-model"), said.model);
     dom.text(dock("runs-card-id"), said.modelId);
     dom.hidden(dock("runs-card-id"), said.modelId === said.model);  // an id shown as written is not written twice
+    for (const [row, value] of [["effort", said.effort], ["context", said.contextText], ["rolls", said.rolls], ["summaries", said.summaries]]) {
+      const known = value !== null && value !== "";
+      for (const part of ["-term", "-row"]) dom.hidden(dock("runs-" + row + part), !known);
+      if (known) dom.text(dock(row === "effort" ? "runs-effort-row" : "runs-card-" + row), value);
+    }
+    dom.text(dock("runs-context-note"), said.contextNote);
+    dom.hidden(dock("runs-context-note"), !said.contextNote);
     dom.text(dock("runs-source"), said.source);
   }
   function paintRunsCard() {
     const open = runs.shown && (runs.pinned || runs.over);
-    dom.hidden(dock("runs-card"), !open);
+    const card = dock("runs-card");
+    dom.hidden(card, !open);
     dom.attr(dock("runs"), "aria-expanded", open);
+    // The card sits above the row. In a short window, or over a tall batch of comments, it takes the room there is and scrolls.
+    if (open) {
+      const room = Math.max(120, Math.floor(dock("runs").getBoundingClientRect().top) - 14) + "px";
+      if (card.style.maxHeight !== room) card.style.maxHeight = room;
+    }
   }
   function closeRunsCard() { clearTimeout(runs.leave); runs.pinned = runs.over = false; paintRunsCard(); }
   // A mouse opens the card by resting on the chip, and may move onto the card; a tap or a click holds it open until a press elsewhere, Escape or another tap.

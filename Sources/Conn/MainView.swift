@@ -676,17 +676,17 @@ struct MainView: View {
     @EnvironmentObject var app: AppModel
     /// What the Reader column is drawn at, which is less than `app.webWidth` in a window without room for that.
     @State private var readerDrawnWidth: CGFloat?
-    /// Under 1,200 points the toolbar has no room for the linked machines' whole line.
-    @State private var narrowToolbar = false
-    @State private var toolbarSpare = 0.0
+    /// The window's width as the title bar's items are planned from it.
     @State private var toolbarWidth = 1500.0
-    private var usageToolbarItem: PlanUsageToolbarItem {
-        PlanUsageToolbarItem(model: app.planUsage, windowWidth: toolbarWidth, viewButtons: app.viewPolicy.modes.count,
-                             focusRunning: app.focus.session.isActive, machineLines: app.machineLines)
+    private func usageToolbarItem(_ width: Double) -> PlanUsageToolbarItem {
+        // Privacy mode shows no machine line, so none takes room.
+        PlanUsageToolbarItem(model: app.planUsage, windowWidth: width, viewButtons: app.viewPolicy.modes.count,
+                             focusRunning: app.focus.session.isActive, machineLines: app.privacy ? [] : app.machineLines)
     }
-    private var linkedMachinesToolbarItem: LinkedMachinesLine {
-        let form: MachineForm = app.planUsageItemShown ? usageToolbarItem.machineForm : .wide
-        return LinkedMachinesLine(lines: app.machineLines, narrow: narrowToolbar, form: form, spare: toolbarSpare)
+    /// Under 1,200 points the toolbar has no room for the linked machines' whole line.
+    private func linkedMachinesToolbarItem(_ width: Double) -> LinkedMachinesLine {
+        let form: MachineForm = app.planUsageItemShown ? usageToolbarItem(width).machineForm : .wide
+        return LinkedMachinesLine(lines: app.machineLines, narrow: width < MachineLine.wideFrom, form: form, spare: MachineLine.spare(windowWidth: width))
     }
 
     var body: some View {
@@ -740,10 +740,17 @@ struct MainView: View {
                 }
                 // Left of the tools. No item on a node with no linked machine, or in privacy mode (machine names stay off a shared screen).
                 if !app.machineLines.isEmpty && !app.privacy {
-                    ToolbarItem(placement: .primaryAction) { linkedMachinesToolbarItem }
+                    ToolbarItem(placement: .primaryAction) {
+                        // Read here, not inside the closure, so that this view is drawn again when the width changes.
+                        let width = toolbarWidth
+                        SharedToolbarItem(usage: app.planUsage, focus: app.focus) { linkedMachinesToolbarItem(width) }
+                    }
                 }
                 if app.planUsageItemShown {
-                    ToolbarItem(placement: .primaryAction) { usageToolbarItem }
+                    ToolbarItem(placement: .primaryAction) {
+                        let width = toolbarWidth
+                        SharedToolbarItem(usage: app.planUsage, focus: app.focus) { usageToolbarItem(width) }
+                    }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     FocusToolbarButton(focus: app.focus, shown: $app.focusPopoverShown)
@@ -772,7 +779,12 @@ struct MainView: View {
         .background(OcclusionWatcher { app.setWindowVisible($0) })
         // Whether the Reader column has room beside the Explorer follows the window's width and everything that takes room from it.
         .background(GeometryReader { g in
-            Color.clear.onChange(of: g.size.width, initial: true) { _, w in app.updateReaderLayout(windowWidth: w); toolbarWidth = w; narrowToolbar = w < MachineLine.wideFrom; toolbarSpare = MachineLine.spare(windowWidth: w) }
+            Color.clear.onChange(of: g.size.width, initial: true) { _, w in
+                app.updateReaderLayout(windowWidth: w)
+                // The title bar's items hear of the new width on the next turn of the main loop. A change made while the window is being laid out is
+                // drawn, but the toolbar can keep the item's old width, and the item then covers its neighbours.
+                DispatchQueue.main.async { toolbarWidth = w }
+            }
         })
         .onChange(of: app.mode) { _, _ in app.updateReaderLayout() }
         .onChange(of: app.explorerVisible) { _, _ in app.updateReaderLayout() }

@@ -143,8 +143,9 @@ const entry = obj({
   id: pattern(SESSION_ID_RE, 36), ids: arr(pattern(SESSION_ID_RE, 36), MAX_IDS), home: str(64), where: str(512), file: str(1024),
   last: nullable(time), order: nullable(time), turns: int(0, 1e7), needs: int(0, 1e7), reopened: bool, agent: str(16),
   stamp: pattern(/^[0-9a-f]{8,64}$/, 64), bytes: int(0, MAX_ANSWER_BYTES), pane: nullable(pane), sheet: sheetMeta,
-  // Which account (a config folder's shown path) and model it runs on, for the message bar's chip.
-  runs_on: obj({ folder: str(200), model: str(120) }),
+  // What it runs on, for the message bar's chip: the account (a config folder's shown path), model and effort, the tokens of context in use, the percentage Claude's status
+  // line gives them (or a Codex model's window), and how many times it was rolled over and summarised.
+  runs_on: obj({ folder: str(200), model: str(120), effort: str(16), tokens: int(0, 1e9), percent: int(0, 999), window: int(0, 1e9), rolls: int(0, 1e6), summaries: int(0, 1e6) }),
 }, ['id', 'stamp']);
 
 // The revisions of what this node keeps for its own sessions (pins, stars, pinned folders, hidden messages, permission asks; null when permission asks are off there): a change on the far machine changes the

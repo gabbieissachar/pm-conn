@@ -6,8 +6,9 @@
 //
 //   node setup/transcript-reader/e2e/session-chip-check.js <new scratch folder> [screenshots folder]
 //
-// Each drawn state, at desktop and phone width, light and dark, with the dictation script's EN chip beside it: a live pane, a second account, a session with no reply yet, an
-// unknown model, a non-Claude agent, a conversation no pane runs, a long status line, and the card by hover, tap and Esc.
+// Each drawn state, at desktop and phone width, light and dark, with the dictation script's EN chip beside it: a live pane a made-up Firstmate home supervises (effort,
+// the status line's context percentage, roll-overs), a second account no home supervises (the token count, no roll-over item), a session with no reply yet, an unknown model, a
+// Codex session, a conversation no pane runs, a long status line, the card by hover, tap and Esc, and the widths just over a phone's.
 
 const fs = require('fs');
 const path = require('path');
@@ -25,7 +26,28 @@ const rewrite = (file, change) => {
   fs.writeFileSync(file, change(fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))).map((record) => JSON.stringify(record) + '\n').join(''));
   fs.utimesSync(file, atime, mtime);
 };
-const answeredBy = (model) => (records) => records.map((r) => (r.type === 'assistant' ? { ...r, message: { ...r.message, model } } : r));
+// <effort> and <tokens> (the context in use, mostly read from cache) as Claude Code writes them on a reply.
+const answeredBy = (model, effort, tokens) => (records) => records.map((r) => (r.type === 'assistant' ? {
+  ...r, ...(effort && { effort }),
+  message: { ...r.message, model, ...(tokens && { usage: { input_tokens: 2, cache_read_input_tokens: tokens - 1002, cache_creation_input_tokens: 1000, output_tokens: 500 } }) },
+} : r));
+// A made-up Firstmate home in the lab, with <sid> a worker in its own copy inside it: its gauge record says what its status line shows (a percentage that is not
+// tokens over window), and two restarts ended at it.
+const supervised = (home, sid) => {
+  const lead = path.join(home, 'fm-lead');
+  const [first, second] = ['aaaaaaaa-0000-4000-8000-000000000001', 'aaaaaaaa-0000-4000-8000-000000000002'];
+  fs.mkdirSync(path.join(lead, 'state', 'ctx'), { recursive: true });
+  fs.mkdirSync(path.join(lead, 'state', 'rollover'), { recursive: true });
+  fs.writeFileSync(path.join(lead, 'state', 'ctx', `${sid}.json`), JSON.stringify({ v: 1, session_id: sid, model: 'claude-sonnet-5-5', percent: 73, window: 1000000, input_tokens: 293000, ts: Math.floor(Date.now() / 1000) }));
+  fs.writeFileSync(path.join(lead, 'state', 'rollover', 'audit.log'), [[first, second], [second, sid]]
+    .map(([from, to]) => `ts=1 id=crew kind=ship outcome=restarted window=1000000 old_session=${from} new_session=${to} handoff=/made-up detail=made-up\n`).join(''));
+  const cwd = path.join(lead, 'state', '.treehouse', 'pool', '1', 'repo');
+  return (records) => {
+    const last = records.map((r) => r.type).lastIndexOf('user');
+    const boundary = { type: 'system', subtype: 'compact_boundary', uuid: 'cccccccc-0000-4000-8000-000000000001', timestamp: records[last].timestamp, content: 'Conversation compacted' };
+    return [...records.slice(0, last), boundary, ...records.slice(last)].map((r) => ({ ...r, cwd }));
+  };
+};
 const unanswered = (records) => records.filter((r) => r.type !== 'assistant');
 
 let stopLab = () => {};
@@ -37,13 +59,16 @@ let stopLab = () => {};
   const claude = (home, project, sid) => path.join(lab.home, home, 'projects', project, `${sid}.jsonl`);
   const FILLER = 'f111e700-0000-4000-8000-000000000000';
   const [crew1, crew2, crew3] = lab.crew;
-  rewrite(claude('.claude', '-lab-crew-1', crew1), answeredBy('claude-sonnet-5-5'));
+  const lead = supervised(lab.home, crew1);
+  rewrite(claude('.claude', '-lab-crew-1', crew1), (records) => lead(answeredBy('claude-sonnet-5-5', 'xhigh', 293000)(records)));
   rewrite(claude('.claude', '-lab-crew-2', crew2), unanswered);
   rewrite(claude('.claude', '-lab-crew-3', crew3), answeredBy('claude-newfamily-9'));
-  rewrite(claude('.claude-personal', '-lab-personal-work', lab.search), answeredBy('claude-opus-5-5'));
-  rewrite(claude('.claude', '-lab-filler-0', FILLER), answeredBy('claude-haiku-4-5-20251001'));
+  rewrite(claude('.claude-personal', '-lab-personal-work', lab.search), answeredBy('claude-opus-5-5', 'high', 186400));
+  rewrite(claude('.claude', '-lab-filler-0', FILLER), answeredBy('claude-haiku-4-5-20251001', 'medium', 40000));
   const rollouts = path.join(lab.home, '.codex', 'sessions', '2026', '11', '05');
-  rewrite(path.join(rollouts, fs.readdirSync(rollouts)[0]), (records) => [records[0], { type: 'turn_context', timestamp: records[0].timestamp, payload: { model: 'gpt-5.4-codex' } }, ...records.slice(1)]);
+  const counted = { type: 'token_count', info: { last_token_usage: { input_tokens: 54400 }, model_context_window: 272000 } };
+  rewrite(path.join(rollouts, fs.readdirSync(rollouts)[0]), (records) => [records[0], { type: 'turn_context', timestamp: records[0].timestamp, payload: { model: 'gpt-5.6-luna', effort: 'high' } },
+    ...records.slice(1), { type: 'event_msg', timestamp: records[records.length - 1].timestamp, payload: counted }]);
   execFileSync('python3', [path.join(lab.repo, 'setup', 'transcript-reader', 'reader.py'), 'rebuild'], { env: { ...process.env, HOME: lab.home, PATH: lab.bin + path.delimiter + process.env.PATH }, cwd: lab.repo, stdio: 'ignore', timeout: 180000 });
 
   const live = `http://localhost:${port}/setup/transcript-reader/out/live/index.html`;
@@ -83,7 +108,8 @@ let stopLab = () => {};
       open('about:blank'); axi('emulate', '--viewport', viewport, '--color-scheme', scheme);
       await show(crew1); withDictation(); await sleep(300);
       let c = chip();
-      check(!c.hidden && c.text === (narrow ? 'Sonnet 5.5' : 'work · Sonnet 5.5') && !c.dim && c.border === 'solid' && c.h <= 22, `${name}: a live pane shows ${narrow ? 'the model' : 'account and model'}`, JSON.stringify(c));
+      check(!c.hidden && c.text === (narrow ? 'sonn5.5 · 73%' : 'work · sonn5.5 · xhigh · 73% · ↻ 2') && !c.dim && c.border === 'solid' && c.h <= 22,
+        `${name}: a live pane shows ${narrow ? 'the model and the context percentage' : 'account, model, effort, percentage and roll-overs'}`, JSON.stringify(c));
       inOrder(name);
       shot(`${name}-live`);
       // The chip's rules share the page with the message headers': "You" keeps its own colour.
@@ -102,29 +128,42 @@ let stopLab = () => {};
       let k = card();
       check(!k.hidden && k.inside && /work \| ~\/\.claude \|/.test(k.text) && /Sonnet 5\.5 \| claude-sonnet-5-5/.test(k.text) && /From the running process in the pane/.test(k.text),
         `${name}: ${narrow ? 'a tap' : 'hover'} opens the card with the folder, the model id and the source, inside the window`, JSON.stringify(k));
+      check(/Effort \| xhigh \|/.test(k.text) && /Context \| 73% · 293k tokens \| as Claude's status line shows it \|/.test(k.text) && /Roll-overs \| 2 \| restarts with a handoff note \|/.test(k.text)
+        && /Summaries \| 1 \| times it shortened its own history \|/.test(k.text), `${name}: the card has effort, context, roll-overs and summaries`, JSON.stringify(k));
       shot(`${name}-card`);
       ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); return true;`);
       check(card().hidden, `${name}: Esc closes the card`);
 
       await show(lab.search); withDictation(); await sleep(300);
       c = chip();
-      check(c.text === (narrow ? 'Opus 5.5' : 'personal · Opus 5.5'), `${name}: a session of another account says that account`, JSON.stringify(c));
+      check(c.text === (narrow ? 'opus5.5 · 186k' : 'personal · opus5.5 · high · 186k'), `${name}: another account, no home: its account, the token count, no roll-over item`, JSON.stringify(c));
       shot(`${name}-second-account`);
+      ev(`document.getElementById('dock-runs').click(); return true;`);
+      k = card();
+      check(k.inside && /Context \| 186k tokens \|/.test(k.text) && !/status line shows/.test(k.text) && !/Roll-overs/.test(k.text) && /Summaries \| 0 \|/.test(k.text), `${name}: its card says the count, and nothing of roll-overs`, JSON.stringify(k));
+      shot(`${name}-second-account-card`);
+      ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); return true;`);
 
       await show(crew2); c = chip();
       check(!c.hidden && c.text === 'work' && !c.dim, `${name}: a session with no reply yet shows the account alone`, JSON.stringify(c));
       shot(`${name}-new-session`);
 
       await show(crew3); c = chip();
-      check(c.text === (narrow ? 'claude-newfamily-9' : 'work · claude-newfamily-9'), `${name}: an unknown model is written as its id`, JSON.stringify(c));
+      check(c.text === (narrow ? 'claude-newfamily-9' : 'work · claude-newfamily-9'), `${name}: an unknown model is written as its id, with nothing guessed after it`, JSON.stringify(c));
       shot(`${name}-unknown-model`);
 
       await show(lab.codex); c = chip();
-      check(c.text === 'gpt-5.4-codex', `${name}: a Codex session shows its model and no account`, JSON.stringify(c));
+      check(c.text === (narrow ? 'luna5.6 · 20%' : 'luna5.6 · high · 20%'), `${name}: a Codex session shows its tokens over the window its log records, and no account`, JSON.stringify(c));
+      shot(`${name}-codex`);
+      ev(`document.getElementById('dock-runs').click(); return true;`);
+      k = card();
+      check(k.inside && /Context \| 20% · 54k of 272k tokens \| tokens over the window its log records \|/.test(k.text) && !/status line shows/.test(k.text), `${name}: its card says what the percentage is of`, JSON.stringify(k));
+      shot(`${name}-codex-card`);
+      ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); return true;`);
 
       await show(FILLER); withDictation(); await sleep(300);
       c = chip();
-      check(!c.hidden && c.text === (narrow ? 'Haiku 4.5' : 'work · Haiku 4.5') && c.dim && c.border === 'dashed' && c.opacity === '0.6' && /Last seen in the session log$/.test(c.label),
+      check(!c.hidden && c.text === (narrow ? 'haiku4.5 · 40k' : 'work · haiku4.5 · medium · 40k') && c.dim && c.border === 'dashed' && c.opacity === '0.6' && /Last seen in the session log$/.test(c.label),
         `${name}: no live pane: the last known values, dimmed and dashed`, JSON.stringify(c));
       inOrder(`${name}, no pane`);
       shot(`${name}-no-pane`);
@@ -134,10 +173,40 @@ let stopLab = () => {};
   // The full page (every conversation inside it) has the same chip.
   axi('emulate', '--viewport', '1100x700x2', '--color-scheme', 'light');
   await show(crew1, page);
-  check(chip().text === 'work · Sonnet 5.5', 'the full page shows the chip too', JSON.stringify(chip()));
+  check(chip().text === 'work · sonn5.5 · xhigh · 73% · ↻ 2', 'the full page shows the chip too', JSON.stringify(chip()));
   // A turned phone, or a dragged window, redraws it at once.
   axi('emulate', '--viewport', '390x760x2');
   await sleep(600);
-  check(chip().text === 'Sonnet 5.5', 'narrowing the window drops the account from the chip', JSON.stringify(chip()));
+  check(chip().text === 'sonn5.5 · 73%', 'narrowing the window leaves the model and the percentage', JSON.stringify(chip()));
+  // Just over a phone's width the whole chip is on the row, beside EN and Copy, and what gives way is the status text.
+  for (const width of [441, 460, 600]) {
+    open('about:blank'); axi('emulate', '--viewport', `${width}x700x2`, '--color-scheme', 'light');
+    await show(crew1); withDictation(); await sleep(300);
+    check(chip().text === 'work · sonn5.5 · xhigh · 73% · ↻ 2', `${width}px: the whole chip`, JSON.stringify(chip()));
+    inOrder(`${width}px`);
+    const g = ev(`const s = document.getElementById('dock-status').getBoundingClientRect(), c = document.getElementById('dock-runs').getBoundingClientRect(); return { status: Math.round(s.width), chip: Math.round(c.width) };`);
+    check(g.status >= 60, `${width}px: the status line keeps room to be read`, JSON.stringify(g));
+    shot(`width-${width}`);
+  }
+  // A short window (a phone on its side): the card takes the room above the row and scrolls, so its top is never cut off.
+  open('about:blank'); axi('emulate', '--viewport', '844x330x2', '--color-scheme', 'light');
+  await show(crew1); withDictation(); await sleep(300);
+  ev(`document.getElementById('dock-runs').click(); return true;`);
+  const short = ev(`const c = document.getElementById('dock-runs-card'); return { top: Math.round(c.getBoundingClientRect().top), seen: c.clientHeight, all: c.scrollHeight };`);
+  check(card().inside && short.all > short.seen, '844x330: the card stays inside the window and scrolls', JSON.stringify(short));
+  shot('short-window-card');
+  ev(`document.getElementById('dock-runs-card').scrollTop = 10000; return true;`);
+  shot('short-window-card-scrolled');
+  // The status line writes its record after the reply is in the log: that write alone, with no log changing, brings the new number to the open page.
+  open('about:blank'); axi('emulate', '--viewport', '1100x700x2', '--color-scheme', 'light');
+  await show(crew1);
+  const record = path.join(lab.home, 'fm-lead', 'state', 'ctx', `${crew1}.json`);
+  const before = chip().text;
+  fs.writeFileSync(`${record}.new`, JSON.stringify({ ...JSON.parse(fs.readFileSync(record, 'utf8')), percent: 81, ts: Math.floor(Date.now() / 1000) }));
+  fs.renameSync(`${record}.new`, record);
+  const asked = Date.now();
+  while (chip().text === before && Date.now() - asked < 30000) await sleep(500);
+  check(before === 'work · sonn5.5 · xhigh · 73% · ↻ 2' && chip().text === 'work · sonn5.5 · xhigh · 81% · ↻ 2', 'a new record from the status line reaches the open page with no log changing',
+    `${JSON.stringify(chip().text)} after ${Math.round((Date.now() - asked) / 100) / 10} s`);
   finish(stop);
 })().catch((error) => { process.stdout.write(`FAIL  ${error.stack}\n`); stopLab(); process.exit(1); });

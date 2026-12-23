@@ -336,13 +336,22 @@ public struct TurnAction: Equatable, Sendable {
         #endif
     }
 
+    #if os(macOS)
+    /// How wide the text view is in a column of this width. A scroll bar that is always shown takes room beside it (a mouse and no trackpad, or the choice in System Settings), and a
+    /// view made as wide as the column was narrowed after the text was placed: every long conversation was cut twice, and a jump right after opening landed beside its turn.
+    static func textWidth(column: CGFloat) -> CGFloat {
+        max(200, NSScrollView.contentSize(forFrameSize: NSSize(width: column, height: 400), horizontalScrollerClass: nil, verticalScrollerClass: NSScroller.self, borderType: .noBorder,
+                                          controlSize: .regular, scrollerStyle: NSScroller.preferredScrollerStyle).width)
+    }
+    #endif
+
     /// The width to cut folded texts for: the text container's, once the column has one.
     var clipWidth: CGFloat {
         let column = container.bounds.width
         guard column > 0 else { return Clip.width }
         if let w = textView?.textLayoutManager?.textContainer?.size.width, w > 0 { return w }
         #if os(macOS)
-        let wide = max(200, column)
+        let wide = Self.textWidth(column: column)
         return wide - 2 * ReaderColumn.sideInset(width: wide, gutter: ReaderNSTextView.gutter)
         #else
         return column - 2 * ReaderColumn.sideInset(width: column, gutter: ReaderUITextView.gutter)
@@ -404,7 +413,7 @@ public struct TurnAction: Equatable, Sendable {
         layout.delegate = layoutDelegate
         content.addTextLayoutManager(layout)
         content.primaryTextLayoutManager = layout
-        let width = max(200, container.bounds.width)
+        let width = Self.textWidth(column: container.bounds.width)
         let tc = NSTextContainer(size: CGSize(width: width, height: 0))
         tc.lineFragmentPadding = PageTokens.linePadding   // the card's padding (slice Q3)
         tc.widthTracksTextView = true
@@ -560,6 +569,7 @@ public struct TurnAction: Equatable, Sendable {
         finder.noteClientStringWillChange()
         #endif
         placeTables()
+        onTextEdited?()  // the marks of a search went with the old text
     }
 
     /// Replaces one turn's range in place (a fold opened or closed): the turns after it keep their order and move by the change in length;

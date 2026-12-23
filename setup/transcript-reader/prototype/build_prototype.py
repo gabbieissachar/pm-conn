@@ -54,6 +54,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))  # python -I leaves the script's folder off the path
 import bounded_read  # noqa: E402
 import craft_anything  # noqa: E402  (Craft Anything builds: which sessions are one, what to call them, and the app's own stage lines)
+import supervision  # noqa: E402  (what a Firstmate home records about a session it supervises: how full its context is, its roll-overs)
 import task_tags  # noqa: E402
 import tool_steps  # noqa: E402
 import typed_lines  # noqa: E402  (the typed-ask lines of a turn, found when it is finished)
@@ -96,6 +97,7 @@ SEAL_SCRIPT = HERE / "seal.js"
 SHEET_TEMPLATE = HERE / "questionnaire.html"  # the answer sheet's page (build_questionnaire.py fills it); the lite page's sheet is the same page in mode "live"
 DEFAULT_OUT = HERE.parent / "out" / "prototype.html"
 HTML_FILES = "html-files.json"  # beside the page: id -> path of each HTML file it offers to open (api.js reads it)
+HOME_WATCH = "home-watch.json"  # beside the page: the Firstmate files the server watches for a change, as it watches the logs (write_home_watch)
 IMAGE_FILES = "image-files.json"  # the same for each image file it offers to show (api.js reads it)
 MD_FILES = "md-files.json"  # the same for each markdown file it lists without its text, which the page asks for when it opens one (api.js reads it)
 STEP_OUTPUTS = "steps"  # beside the page: one <conversation id>.json of each conversation's tool output, which the page asks the server for when a step opens (api.js reads it)
@@ -1723,12 +1725,19 @@ def build(args) -> dict:
     sessions = []
     timeline = fleet_timeline_on()
     fleet = collect_fleet(homes, since) if timeline else []
+    records = supervision.Homes([home["home"] for home in homes])
     for home, chain, loaded in threads:
         session = thread_session(home, chain, loaded, parent_of.get(home["id"]))
+        newest = loaded[chain[-1]]
+        running = records.with_facts(session.get("runs_on"), session["id"], newest["cwd"], newest.get("model_at"))
+        if running:
+            session["runs_on"] = running
         sessions.append(session)
         for event in captain_events(home, session["exchanges"], since) if timeline else []:
             event["session"] = session["id"]
             fleet.append(event)
+    if not getattr(args, "stats", False):
+        write_home_watch(out_dir, records.watch_list())
     link_turns(fleet, sessions)
     fleet.sort(key=lambda event: event["at"])
     mark_sheets(sessions)
@@ -2779,6 +2788,23 @@ def write_private(path: Path, text: str) -> None:
     count_write(path.stat().st_size, path)
 
 
+def write_home_watch(folder: Path, files: list[str]) -> None:
+    """Say, in <folder>/home-watch.json, which files of the Firstmate homes are due another build when written (supervision.Homes.watch_list):
+    the server watches them as it watches the logs. Written only when it changes, and not at all while there has been none to name."""
+    path = folder / HOME_WATCH
+    if not files and not path.exists():
+        return
+    body = json.dumps({"version": 1, "files": files}, indent=1) + "\n"
+    try:
+        if path.read_text(encoding="utf-8") == body:
+            return
+    except OSError:
+        pass
+    partial = folder / f".{HOME_WATCH}.{os.getpid()}.partial"
+    write_private(partial, body)
+    os.replace(partial, path)
+
+
 # What this process has written under out/ (the three writers below add to it), so a build can say how many bytes it wrote (S4a: "Bytes written per build",
 # README "What a build writes"). Counted where the bytes go to disk, so a conversation's object, the index, the glance feed, the tool output and the page itself all count.
 _WRITES = {"bytes": 0, "files": 0}
@@ -2904,7 +2930,10 @@ def joined_copies(primary: Path, copies: list[Path], cache: Path | None) -> tupl
     base = parsed_file(primary, cache)
     others = [(copy, parsed_file(copy, cache)) for copy in copies if copy != primary]
     holder, newest = max([(primary, base), *others], key=lambda each: each[1].get("model_at") or float("-inf"))
-    base["model"] = newest["model"]
+    facts = {key: newest[key] for key in REPLY_FACTS if key in newest}
+    for key in REPLY_FACTS:
+        base.pop(key, None)
+    base.update(facts)
     elsewhere = {exchange["uid"] for _, log in others for exchange in log["exchanges"] if exchange.get("uid")}
     # The primary's turns up to its first one no other copy holds are the shared part (a divider or a note among them goes with it).
     mine = base["exchanges"]
@@ -2990,14 +3019,43 @@ def reply_model(record: dict, copilot: bool) -> str:
     return model_id(record["message"].get("model"))
 
 
+def effort_name(value) -> str:
+    """A reply's effort as a log names it ("high", "xhigh"), or "" for anything else."""
+    return value[:16] if isinstance(value, str) else ""
+
+
+def token_count(value) -> int:
+    """A count of tokens from a log: a whole number above zero, else 0."""
+    return value if type(value) is int and value > 0 else 0
+
+
+def context_tokens(record: dict) -> int | None:
+    """The tokens of context a Claude reply was made from: its input, cache read and cache creation. None for a reply that says none
+    (an API error's line carries no real count)."""
+    message = record.get("message")
+    usage = message.get("usage") if isinstance(message, dict) else None
+    if record.get("isApiErrorMessage") or not isinstance(usage, dict):
+        return None
+    return sum(token_count(usage.get(key)) for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")) or None
+
+
+# What parsed_file says of the session's latest reply: joined_copies takes them all from the copy that holds it.
+REPLY_FACTS = ("model", "model_at", "effort", "tokens", "window", "summaries")
+
+
 def runs_on(log: dict) -> dict:
-    """What a conversation runs on, as its newest log says (parsed_log; the message bar's chip, prototype/sessionchip.js): the model of its
-    latest reply, and for a Claude session the config folder its log is in. Folder names and model ids only; empty when the log says neither."""
-    return {key: log[key] for key in ("folder", "model") if log.get(key)}
+    """What a conversation runs on, as its newest log says (parsed_log; the message bar's chip, prototype/sessionchip.js): the model and
+    effort of its latest reply, the tokens of context that reply was made from, for a Codex session the model's window, how many times the
+    session summarised its own history, and for a Claude session the config folder its log is in. Folder names, model ids and counts
+    only; a key is there only when the log says it."""
+    said = {key: log[key] for key in ("folder", "model", "effort", "tokens", "window") if log.get(key)}
+    if log.get("model") and "summaries" in log:
+        said["summaries"] = log["summaries"]
+    return said
 
 
 def parsed_file(path: Path, cache: Path | None) -> dict:
-    """One log file's turns (session_exchanges), first timestamp, first working directory and the model of its latest reply.
+    """One log file's turns (session_exchanges), first timestamp, first working directory and what its latest reply ran on (REPLY_FACTS).
 
     With <cache>, a folder, the result is read from <cache>/<parsed_cache_name> while the log and
     the rules are unchanged, and saved there after a parse. Each call returns new objects, so
@@ -3017,22 +3075,42 @@ def parsed_file(path: Path, cache: Path | None) -> dict:
     seen = {"first_time": None, "cwd": "", "model": ""}
     codex = is_codex_log(path)
     copilot = is_copilot_log(path)
-    asked = ""  # the model a Codex turn was started with: the model of the reply only once a reply is written
+    asked, asked_effort = "", ""  # what a Codex turn was started with: the reply's only once a reply is written
+    boundaries = set()  # the ids of the Claude summaries counted: a record copied within a log is one summary
+    if not copilot:
+        seen.update(effort="", tokens=None, summaries=0)
 
     def records():
-        nonlocal asked
+        nonlocal asked, asked_effort
         for record in iter_jsonl(path):
             if codex:
                 payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
                 if record.get("type") == "turn_context":
                     asked = model_id(payload.get("model")) or asked
+                    asked_effort = effort_name(payload.get("effort"))
                 elif record.get("type") == "response_item" and payload.get("type") == "message" and payload.get("role") == "assistant":
-                    seen["model"] = asked
+                    seen["model"], seen["effort"] = asked, asked_effort
+                elif record.get("type") == "event_msg" and payload.get("type") == "token_count" and isinstance(payload.get("info"), dict):
+                    last = payload["info"].get("last_token_usage")
+                    seen["tokens"] = token_count(last.get("input_tokens")) if isinstance(last, dict) else None  # the input holds the cached part
+                    seen["window"] = token_count(payload["info"].get("model_context_window"))
+                elif record.get("type") == "compacted":
+                    seen["summaries"] += 1
+                    seen["tokens"] = None  # what the next reply is made from is not known yet
+            elif not copilot and record.get("type") == "system" and record.get("subtype") == "compact_boundary" and not record.get("isSidechain"):
+                uid = str(record.get("uuid") or record.get("timestamp"))
+                if uid not in boundaries:
+                    boundaries.add(uid)
+                    seen["summaries"] += 1
+                    seen["tokens"] = None
             else:
                 model = reply_model(record, copilot)
                 if model:
                     seen["model"] = model
                     seen["model_at"] = iso_to_epoch(record.get("timestamp")) or seen.get("model_at")
+                    if not copilot:
+                        seen["effort"] = effort_name(record.get("effort") or record.get("perTurnEffort"))
+                        seen["tokens"] = context_tokens(record)
             if seen["first_time"] is None:
                 seen["first_time"] = iso_to_epoch(record.get("timestamp"))
             if not seen["cwd"] and record.get("cwd"):

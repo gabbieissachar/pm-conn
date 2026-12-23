@@ -954,28 +954,33 @@ function create({
     try { return fs.statSync(file).mtimeMs; } catch { return 0; }
   }
 
-  // The files beside a listed Craft Anything conversation whose change a rebuild shows (the project's build-activity.log and craft.json), which reader.py
-  // keeps in out/craft-watch.json: { version: 1, files: [absolute path, ...] }. The app writes its stage lines (the last check, "Ready") after the builder's
-  // own log has gone quiet, so a rebuild that waited for a session log would show them late. They are only looked at (stat), never read or served. The file
-  // is read again when it changes; an absent or unreadable one, another version, or a path that is not absolute names none.
-  const CRAFT_WATCH_FILE = 'craft-watch.json';
-  const CRAFT_WATCH_MAX = 200;
-  const craftWatch = (() => {
+  // The files besides the logs whose change a rebuild shows, in lists the builds keep in out/: { version: 1, files: [absolute path, ...] }.
+  //  - craft-watch.json (reader.py): a listed Craft Anything project's build-activity.log and craft.json. The app writes its stage lines (the last check,
+  //    "Ready") after the builder's own log has gone quiet, so a rebuild that waited for a session log would show them late.
+  //  - home-watch.json (build_prototype.write_home_watch): the Firstmate records the message bar's session chip is read from, a session's gauge record
+  //    and the audit logs, which the status line and a roll write after the session's log.
+  // The files are only looked at (stat), never read or served. A list is read again when it changes; an absent or unreadable one, another version, or a
+  // path that is not absolute names none.
+  const WATCH_LISTS = ['craft-watch.json', 'home-watch.json'];
+  const WATCH_MAX = 1000;  // files of one list
+  const watchList = (name) => {
     let seen = { mtime: -1, files: [] };
     return () => {
       let mtime = 0;
-      try { mtime = fs.statSync(path.join(outDir, CRAFT_WATCH_FILE)).mtimeMs; } catch { seen = { mtime: -1, files: [] }; return seen.files; }
+      try { mtime = fs.statSync(path.join(outDir, name)).mtimeMs; } catch { seen = { mtime: -1, files: [] }; return seen.files; }
       if (mtime !== seen.mtime) {
         let files = [];
         try {
-          const value = JSON.parse(fs.readFileSync(path.join(outDir, CRAFT_WATCH_FILE), 'utf8'));
-          if (value && value.version === 1 && Array.isArray(value.files)) files = value.files.filter((file) => typeof file === 'string' && path.isAbsolute(file)).slice(0, CRAFT_WATCH_MAX);
+          const value = JSON.parse(fs.readFileSync(path.join(outDir, name), 'utf8'));
+          if (value && value.version === 1 && Array.isArray(value.files)) files = value.files.filter((file) => typeof file === 'string' && path.isAbsolute(file)).slice(0, WATCH_MAX);
         } catch { /* names none */ }
         seen = { mtime, files };
       }
       return seen.files;
     };
-  })();
+  };
+  const watchLists = WATCH_LISTS.map(watchList);
+  const watchedFiles = () => watchLists.flatMap((list) => list());
 
   // ------------------------------------------------------------------- Herdr
 
@@ -1338,7 +1343,7 @@ function create({
   // newer than every build for another reason, is rebuilt for once, not in a loop.
   function logsNewer(ids) {
     const built = stamp('prototype.stamp');
-    build.newest = Math.max(0, ...ids.flatMap((id) => logFiles(id).map(mtimeMs)), ...craftWatch().map(mtimeMs));
+    build.newest = Math.max(0, ...ids.flatMap((id) => logFiles(id).map(mtimeMs)), ...watchedFiles().map(mtimeMs));
     return built === null || (build.newest > built * 1000 && build.newest > build.rebuiltFor);
   }
 
@@ -1417,6 +1422,7 @@ function create({
   let afterTimer = null;
   let sweepQueued = false;
   const folders = new Map();
+  let watchedNames = new Map();  // folder -> the names watched in it, as the last sweep read the lists: a watcher outlives the sweep that made it
   const waiters = new Set();
 
   // `runningFor` is how long the build that is running has run (ms), counted here, so a page can say that what it shows is older than the logs while a slow
@@ -1438,13 +1444,14 @@ function create({
   function syncFolders() {
     const want = new Set([outDir]);
     for (const id of listed()) for (const file of logFiles(id)) want.add(path.dirname(file));  // every copy's folder: a turn under either account is seen
-    // A Craft Anything project's folder says something only when one of the files watched in it changes (the app rewrites its feed every two seconds).
-    const craftNames = new Map();
-    for (const file of craftWatch()) {
+    // The folder of a watched file says something only when one of the files watched in it changes (a Craft Anything app rewrites its feed every two
+    // seconds; a home's state/ctx holds the record of every session it supervises).
+    watchedNames = new Map();
+    for (const file of watchedFiles()) {
       const dir = path.dirname(file);
       want.add(dir);
-      if (!craftNames.has(dir)) craftNames.set(dir, new Set());
-      craftNames.get(dir).add(path.basename(file));
+      if (!watchedNames.has(dir)) watchedNames.set(dir, new Set());
+      watchedNames.get(dir).add(path.basename(file));
     }
     for (const [dir, watcher] of folders) if (!want.has(dir)) { watcher.close(); folders.delete(dir); }
     for (const dir of want) {
@@ -1452,7 +1459,7 @@ function create({
       try {
         // In out/ only the stamps and the list say anything (a build writes many other files).
         const watcher = fs.watch(dir, { persistent: false }, (event, name) => {
-          if (craftNames.has(dir) ? craftNames.get(dir).has(name || '') : (dir !== outDir || /stamp$|^sessions\.txt$/.test(name || ''))) sweepSoon();
+          if (watchedNames.has(dir) ? watchedNames.get(dir).has(name || '') : (dir !== outDir || /stamp$|^sessions\.txt$/.test(name || ''))) sweepSoon();
         });
         watcher.on('error', () => { watcher.close(); if (folders.get(dir) === watcher) folders.delete(dir); });
         folders.set(dir, watcher);
