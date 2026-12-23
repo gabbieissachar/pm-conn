@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<!-- The page holds no network and runs only its own script: Conn fills it with markup it built from escaped text, and images come only from Conn's own conn-doc: scheme or inline data. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src conn-doc: data:; style-src 'nonce-{{NONCE}}'; script-src 'nonce-{{NONCE}}'; base-uri 'none'; form-action 'none'">
+<title>Markdown</title>
+<style nonce="{{NONCE}}">
+{{CSS}}
+</style>
+</head>
+<body>
+<article class="md-doc" aria-label="Rendered markdown"></article>
+<script nonce="{{NONCE}}">
+{{JS}}
+</script>
+</body>
+</html>

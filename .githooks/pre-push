@@ -1,0 +1,5 @@
+#!/bin/bash
+# On after `git config core.hooksPath .githooks`. Only pushes to the public repository are checked, so a private copy that has this file too pushes to its own remote as before.
+case "$2" in
+  *github.com[:/]*/pm-conn|*github.com[:/]*/pm-conn.git) exec "$(git rev-parse --show-toplevel)/tools/identity-check.sh" pre-push "$1" "$2" ;;
+esac

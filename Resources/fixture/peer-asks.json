@@ -1,0 +1,65 @@
+{
+  "source": "peers",
+  "generated_at": "2026-11-06T09:00:00.000Z",
+  "heartbeat_at": 1793955600,
+  "machines": [
+    { "id": "mac2", "label": "mac2", "status": "up" }
+  ],
+  "asks": [
+    {
+      "machine": "mac2",
+      "pane_id": "w01:p1",
+      "herdr": "fake-m2",
+      "session": "00000000-0000-4000-8000-0000000000a1",
+      "message": "turn-c0ffee-0001",
+      "lines": [
+        "- Should the far copy keep the old retry count?",
+        "- I will wait for your answer."
+      ],
+      "at": "2026-11-06T08:50:00.000Z",
+      "tags": [],
+      "older": false,
+      "key": "mac2\u001ffake-m2\u001fw01:p1\u001fturn-c0ffee-0001"
+    },
+    {
+      "machine": "mac2",
+      "pane_id": "w01:p2",
+      "herdr": "fake",
+      "session": "00000000-0000-4000-8000-0000000000a2",
+      "message": "turn-c0ffee-0002",
+      "lines": [
+        "An ask that names this Mac's session under the other machine's id. It must not join any row."
+      ],
+      "at": "2026-11-06T08:45:00.000Z",
+      "tags": [],
+      "older": false
+    },
+    {
+      "machine": "elsewhere",
+      "pane_id": "w01:p1",
+      "herdr": "fake-m2",
+      "session": "00000000-0000-4000-8000-0000000000a3",
+      "message": "turn-c0ffee-0003",
+      "lines": [
+        "An ask of a machine that is not in the fleet. It must not join any row."
+      ],
+      "at": "2026-11-06T08:44:00.000Z",
+      "tags": [],
+      "older": false
+    },
+    {
+      "machine": "mac",
+      "pane_id": "w01:p3",
+      "herdr": "fake",
+      "session": "00000000-0000-4000-8000-0000000000a4",
+      "message": "turn-c0ffee-0004",
+      "lines": [
+        "An ask that uses this Mac's own machine id. It must not join any row."
+      ],
+      "at": "2026-11-06T08:43:00.000Z",
+      "tags": [],
+      "older": false
+    }
+  ],
+  "marks": []
+}

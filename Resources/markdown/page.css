@@ -1,0 +1,95 @@
+/* The rendered markdown page of Conn's Editor (README "Markdown files in the Editor"). Colours come from the Editor's own (Conn sets --bg and --fg to the text background and text colour
+   of the window's appearance), the rest follow the light or dark appearance of the web view. */
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #1d1d1f;
+  --muted: #6b6b73;
+  --line: rgba(0, 0, 0, 0.13);
+  --wash: rgba(0, 0, 0, 0.045);
+  --wash-strong: rgba(0, 0, 0, 0.075);
+  --link: #0a64d6;
+  --accent: #0a64d6;
+  --mono: ui-monospace, "SF Mono", Menlo, Monaco, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1e1e1e;
+    --fg: #e8e8ea;
+    --muted: #9b9ba3;
+    --line: rgba(255, 255, 255, 0.15);
+    --wash: rgba(255, 255, 255, 0.06);
+    --wash-strong: rgba(255, 255, 255, 0.1);
+    --link: #5aa9ff;
+    --accent: #5aa9ff;
+  }
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); color: var(--fg); -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.62 var(--sans); -webkit-font-smoothing: antialiased; overflow-wrap: break-word; }
+.md-doc { max-width: 800px; margin: 0 auto; padding: 26px 40px 96px; }
+@media (max-width: 560px) { .md-doc { padding: 20px 20px 72px; } }
+
+.md-doc > :first-child { margin-top: 0; }
+.md-doc h1, .md-doc h2, .md-doc h3, .md-doc h4, .md-doc h5, .md-doc h6 { margin: 1.7em 0 0.55em; font-weight: 650; line-height: 1.28; letter-spacing: -0.01em; }
+.md-doc h1 { font-size: 1.95em; font-weight: 700; padding-bottom: 0.3em; border-bottom: 1px solid var(--line); margin-top: 1.2em; }
+.md-doc h2 { font-size: 1.5em; padding-bottom: 0.28em; border-bottom: 1px solid var(--line); }
+.md-doc h3 { font-size: 1.22em; }
+.md-doc h4 { font-size: 1.05em; }
+.md-doc h5 { font-size: 0.95em; }
+.md-doc h6 { font-size: 0.9em; color: var(--muted); }
+.md-doc p { margin: 0.85em 0; }
+.md-doc ul, .md-doc ol { margin: 0.8em 0; padding-left: 1.7em; }
+.md-doc li { margin: 0.28em 0; }
+.md-doc li > p { margin: 0.4em 0; }
+.md-doc li > ul, .md-doc li > ol { margin: 0.25em 0; }
+.md-doc ul.md-tasks { list-style: none; padding-left: 0.3em; }
+.md-doc li.md-task { display: block; }
+.md-doc .md-check { margin: 0 0.5em 0 0; vertical-align: -1px; accent-color: var(--accent); }
+.md-doc blockquote { margin: 1em 0; padding: 0.1em 1em; border-left: 3px solid var(--line); color: var(--muted); }
+.md-doc blockquote > :first-child { margin-top: 0.5em; }
+.md-doc blockquote > :last-child { margin-bottom: 0.5em; }
+.md-doc hr { border: 0; border-top: 1px solid var(--line); margin: 1.8em 0; }
+.md-doc a { color: var(--link); text-decoration: none; }
+.md-doc a:hover { text-decoration: underline; }
+.md-doc a:focus-visible, .md-doc button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.md-doc .md-dead { border-bottom: 1px dotted var(--muted); cursor: default; }
+.md-doc strong { font-weight: 650; }
+.md-doc s { color: var(--muted); }
+.md-doc mark { background: rgba(255, 213, 0, 0.35); color: inherit; padding: 0 0.15em; }
+
+.md-doc code { font: 0.87em/1.4 var(--mono); background: var(--wash); padding: 0.14em 0.36em; border-radius: 5px; }
+.md-doc pre { margin: 0; }
+.md-doc pre code { background: none; padding: 0; border-radius: 0; font-size: 12.5px; line-height: 1.55; }
+.md-code { margin: 1.1em 0; border: 1px solid var(--line); border-radius: 9px; background: var(--wash); overflow: hidden; }
+.md-code-bar { display: flex; align-items: center; justify-content: space-between; min-height: 27px; padding: 3px 6px 3px 12px; border-bottom: 1px solid var(--line); background: var(--wash); font-size: 11px; color: var(--muted); }
+.md-code-lang { font-family: var(--mono); letter-spacing: 0.02em; }
+.md-copy { appearance: none; border: 0; background: none; color: var(--muted); font: 11px var(--sans); padding: 2px 8px; border-radius: 5px; cursor: default; }
+.md-copy:hover { background: var(--wash-strong); color: var(--fg); }
+.md-code pre { padding: 11px 14px 12px; overflow-x: auto; tab-size: 4; }
+.md-doc details.md-front { margin: 0 0 1.4em; border: 1px solid var(--line); border-radius: 9px; background: var(--wash); padding: 0 14px; }
+.md-front summary { padding: 7px 0; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); cursor: default; }
+.md-front pre { padding: 0 0 12px; overflow-x: auto; }
+.md-front pre code { color: var(--muted); font-size: 12px; }
+
+.md-table { margin: 1.1em 0; overflow-x: auto; }
+.md-table table { border-collapse: collapse; min-width: 100%; font-size: 0.93em; line-height: 1.5; }
+.md-table th, .md-table td { border: 1px solid var(--line); padding: 6px 11px; vertical-align: top; text-align: left; }
+.md-table th { background: var(--wash); font-weight: 600; }
+.md-table tbody tr:nth-child(even) td { background: var(--wash); }
+.md-table .a-center { text-align: center; }
+.md-table .a-right { text-align: right; }
+.md-table td code { font-size: 0.9em; }
+
+.md-doc img { max-width: 100%; height: auto; border-radius: 6px; vertical-align: middle; }
+.md-doc a > img { cursor: pointer; }
+.md-remote { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; max-width: 100%; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 9px; background: var(--wash); color: var(--muted); font-size: 12.5px; line-height: 1.4; vertical-align: middle; }
+.md-remote-load { appearance: none; border: 1px solid var(--line); background: var(--bg); color: var(--link); font: 12px var(--sans); padding: 3px 10px; border-radius: 999px; cursor: default; }
+.md-remote-load:hover:not(:disabled) { background: var(--wash-strong); }
+.md-remote-load:disabled { color: var(--muted); }
+.md-broken { display: inline-block; padding: 4px 10px; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); font-size: 12.5px; }
+.md-rawhtml { margin: 0.85em 0; color: var(--muted); font: 12.5px/1.5 var(--mono); white-space: pre-wrap; }
+.md-empty { margin: 4em 0; text-align: center; color: var(--muted); }
+.md-note { margin: 2em 0 0; padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--wash); border-radius: 0 8px 8px 0; color: var(--muted); font-size: 13px; }
+::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); }

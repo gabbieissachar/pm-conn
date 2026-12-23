@@ -1,0 +1,3 @@
+#!/bin/sh
+# What a test finds when it asks for `herdr` without saying it wants the real one (no_real_herdr.py): no answer.
+exit 1

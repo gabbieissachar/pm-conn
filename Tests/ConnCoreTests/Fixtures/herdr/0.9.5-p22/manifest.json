@@ -1,0 +1,15 @@
+{
+  "events" : 1,
+  "frames" : 13,
+  "fullFrames" : 1,
+  "harness" : "claude",
+  "herdrVersion" : "0.9.5",
+  "note" : "Recorded in a throwaway lab session whose pane ran tools\/herdr-stream-lab\/lab-screen.py: made-up text only. Replayed by HerdrReplayTests.",
+  "pane" : "w1:p1",
+  "paneCols" : 120,
+  "paneRows" : 40,
+  "protocol" : 22,
+  "recordedOn" : "2026-12-13",
+  "stateAfter" : "idle",
+  "stateBefore" : "working"
+}

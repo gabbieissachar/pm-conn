@@ -1,0 +1,120 @@
+# Builds Conn and runs its tests on GitHub's own standard runners, which are free for a public repository. No secret is used, the token only reads, and nothing runs on a machine of ours.
+# Each job skips itself in a private repository, where the minutes of a macOS runner are paid for. A private copy that merges this one has this file too.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      ui_check:
+        description: Also run the checks inside the running app (not proven to work on a runner)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  identity:
+    name: Commit addresses
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Every commit carries a noreply address
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: tools/identity-check.sh ci "$BASE"
+
+  app:
+    name: Swift build and tests
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version && swift --version
+      - run: tools/fetch-deps.sh
+      # Not ./test.sh: that one points at the Command Line Tools' copy of Swift Testing, and a runner uses Xcode's.
+      - run: swift build --build-tests
+      - run: swift test --skip-build
+
+  bundle:
+    name: Conn.app
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./build.sh
+      - run: tools/parts-check.sh --built
+
+  scripts:
+    name: Reader, organizer and Herdr tools
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node --version && python3 --version
+      - run: bash setup/node/test.sh all
+      - if: ${{ !cancelled() }}
+        run: python3 -I -m unittest discover -s setup/transcript-reader/board/tests
+      - if: ${{ !cancelled() }}
+        run: bash tools/ci-tests.sh rest
+
+  store:
+    name: Reader store
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 --version && gpg --version
+      - run: python3 -m unittest discover -s setup/transcript-reader/store/tests
+
+  # The suites that write files shaped like keys, passcodes and sign-in files, which a developer's Mac may not allow (AGENTS.md). A runner is thrown away afterwards.
+  # They may fail without failing the run until they have been seen green here once; then take continue-on-error out.
+  shaped:
+    name: Suites with key-shaped files
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash tools/ci-tests.sh shaped
+
+  ui:
+    name: Checks inside the app
+    if: ${{ !github.event.repository.private && github.event_name == 'workflow_dispatch' && inputs.ui_check }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./build.sh
+      - run: CONN_TEST_DEFAULTS=ci ./run.sh --fixture --ui-check

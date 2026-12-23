@@ -1,0 +1,22 @@
+╭──────────────────────────────────────────────╮
+│ ✻ Lab agent (made-up text, not an agent)    │
+╰──────────────────────────────────────────────╯
+
+red green yellow blue magenta cyan
+bold dim italic underline reverse strike
+                                  truecolour bar
+                                      256 colours
+a link to example.com  and plain text after it
+wide: 漢字かな 你好   combining: é ñ   box: ├─┼─┤ │ ┌┐└┘
+
+step  state
+1     done
+2     working
+3     waiting
+
+AABB   (cursor back two, overwrite: AABB)
+
+
+progress [########################] 100%
+
+finished
