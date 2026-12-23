@@ -274,9 +274,12 @@ class NoBacktracking(unittest.TestCase):
 
     def timed(self, work) -> float:
         import time
-        started = time.process_time()
-        work()
-        return time.process_time() - started
+        took = []
+        for _ in range(3):   # the shortest of three: a hosted Mac can lose a second in the middle of one
+            started = time.process_time()
+            work()
+            took.append(time.process_time() - started)
+        return min(took)
 
     def test_a_long_run_of_name_characters_is_cheap_for_the_count_rule_and_the_name_rules(self):
         for name in ("cache" + "a" * 200_000, "input_" * 40_000, "_" * 200_000, "cache_" + "x" * 100_000 + "tokens_not", "a-" * 100_000):

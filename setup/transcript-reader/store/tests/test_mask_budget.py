@@ -37,12 +37,14 @@ class Budget(unittest.TestCase):
 
     def test_the_cost_grows_with_the_text_and_not_with_its_square(self):
         small, large = grep_lines(1000), grep_lines(4000)
-        started = time.process_time()
-        mask.mask_text(small)
-        one = time.process_time() - started
-        started = time.process_time()
-        mask.mask_text(large)
-        four = time.process_time() - started
+        one = four = float("inf")
+        for _ in range(3):   # the shortest of three: a hosted Mac can lose a second in the middle of one
+            started = time.process_time()
+            mask.mask_text(small)
+            one = min(one, time.process_time() - started)
+            started = time.process_time()
+            mask.mask_text(large)
+            four = min(four, time.process_time() - started)
         self.assertLess(four, one * 12 + 0.2, f"1,000 lines {one:.2f} s, 4,000 lines {four:.2f} s")
 
     def test_a_list_that_closes_far_ahead_is_still_found_and_masked_when_the_budget_allows(self):

@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import redact  # noqa: E402
+from best_time import best_time  # noqa: E402
 
 LETTERS = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
 
@@ -143,21 +144,18 @@ class RedactTextTest(unittest.TestCase):
         self.assertNotIn(fake("", 12), out)
 
     def test_long_runs_of_name_characters_are_quick(self):
-        import time  # these bounds are on the process's own CPU time (process_time), so a machine with a load of 30 on 10 cores does not fail them: a regex that goes quadratic still does
+        # these bounds are on the process's own CPU time and on the shortest of three readings (best_time.py), so a machine with a load of 30 on 10 cores does not fail them: a regex that goes quadratic still does
         for text in ("a-" * 60000, "_" * 120000, "x." * 60000 + "password=" + fake("", 9), "A" * 120000, "-----BEGIN PRIVATE KEY-----" * 2000,
                      "-----BEGIN PRIVATE KEY-----\n" + " \t" * 60000 + "!", ("-----BEGIN PRIVATE KEY-----\n" + " " * 300 + "\n") * 300,
                      "-----BEGIN PRIVATE KEY-----\n" + "> " * 60000 + "!", "-----BEGIN PRIVATE KEY-----\n" + "1 " * 60000 + "!", "-----BEGIN PRIVATE KEY-----\n" + "9" * 120000 + " !",
                      "-----BEGIN PRIVATE KEY-----\n" + ("A" * 25 + " x\n") * 20000, "-----BEGIN PRIVATE KEY-----\n" + "1 > 2: " * 30000 + "!",
                      "Cookie: " + "a" * 200000, "Authorization: Basic " + "A" * 200000 + "!", "AccountKey=" + "x" * 200000):
-            started = time.process_time()
-            redact.redact_text(text, {})
-            self.assertLess(time.process_time() - started, 1.0, text[:20])
+            self.assertLess(best_time(lambda: redact.redact_text(text, {}), 1.0), 1.0, text[:20])
 
     def test_a_long_base64_line_followed_by_what_the_rule_rejects_is_quick(self):
         # The reviewer's S12: a BEGIN line, a long base64 line, then an ending the line rule rejects (a backslash and a
         # letter, as a JSON \u2019 or a stray escape leaves) took 2.3 s at 8,000 characters and grows with its square.
         import random
-        import time
         head = "-----BEGIN PRIVATE KEY-----\n"
         run = "A" * 20000
         shapes = {
@@ -167,17 +165,13 @@ class RedactTextTest(unittest.TestCase):
             "slash runs": head + "\\/" * 10000 + "\\x",
         }
         for name, text in shapes.items():
-            started = time.process_time()
-            redact.redact_text(text, {})
-            self.assertLess(time.process_time() - started, 0.5, name)
+            self.assertLess(best_time(lambda: redact.redact_text(text, {}), 0.5), 0.5, name)
         # Random text of the key's own characters and its look-alikes after a BEGIN line, seeded, and one pass is never slow.
         rng = random.Random(12)
         pieces = ["A", "A", "A", "/", "=", "\\", "\\/", " ", "\t", ">", "7", "x", "\n", "\r\n", '"', "'", ".", ":", "-", "b", "\\n"]
         for _ in range(300):
             body = "".join(rng.choice(pieces) for _ in range(rng.randrange(500, 6000))).replace("A", "A" * rng.randrange(1, 40))
-            started = time.process_time()
-            redact.redact_text(head + body, {})
-            self.assertLess(time.process_time() - started, 0.5, body[:40])
+            self.assertLess(best_time(lambda: redact.redact_text(head + body, {}), 0.5), 0.5, body[:40])
 
     def test_a_private_key_keeps_its_line_breaks(self):
         block = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + fake("", 40) + "\n" + fake("", 40) + "\n-----END OPENSSH PRIVATE KEY-----"

@@ -281,7 +281,7 @@ test('broker: waiting for a change answers at once when there already was one, a
   const waiting = b.perms.wait(before, 5000);
   b.call();
   await waiting;
-  assert.ok(Date.now() - started < 1000);
+  assert.ok(Date.now() - started < 4000, 'answered by the change, not by the wait of 5 seconds');
   await b.perms.wait(before, 5000);  // already newer: returns now
 });
 

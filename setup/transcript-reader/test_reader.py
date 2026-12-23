@@ -24,6 +24,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import no_real_herdr  # noqa: E402,F401  (before the reader: no real Herdr unless it was asked for)
 import reader  # noqa: E402
+from best_time import best_time  # noqa: E402
 from reader import builder  # noqa: E402
 
 A = "aaaaaaaa-1111-4111-8111-111111111111"
@@ -1188,11 +1189,9 @@ class MarkdownNamesTest(unittest.TestCase):
             self.assertEqual(list(builder.md_mentions(text)), [(m.start(), m.group(0)) for m in builder.MD_MENTION.finditer(text)], repr(text))
 
     def test_a_long_run_of_name_characters_is_quick(self):
-        import time
-        started = time.monotonic()
-        found = list(builder.md_mentions("a" * 200_000 + " see notes.md"))
-        self.assertEqual(found, [(200_005, "notes.md")])
-        self.assertLess(time.monotonic() - started, 1.0)
+        text = "a" * 200_000 + " see notes.md"
+        self.assertEqual(list(builder.md_mentions(text)), [(200_005, "notes.md")])
+        self.assertLess(best_time(lambda: list(builder.md_mentions(text)), 1.0), 1.0)
 
 
 class WritePageTest(unittest.TestCase):

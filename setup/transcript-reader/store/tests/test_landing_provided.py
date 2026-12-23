@@ -58,9 +58,12 @@ class Digits(unittest.TestCase):
         for note in ("We dropped " + "1" * 10000, "We dropped " + "1" * 10000 + " before merging", "We dropped it " + "1" * 10000 + " before it merged",
                      "Abandoned " + "a1" * 5000 + " before merging", "We dropped " + "1-" * 5000, ("We dropped 12 " * 2000)):
             with self.subTest(note=note[:20] + str(len(note))):
-                start = time.process_time()
-                label(note)
-                self.assertLess(time.process_time() - start, 1.0, "linear: well under a second, not 3.5 s for 10,000 digits")
+                took = []
+                for _ in range(3):   # the shortest of three: a hosted Mac can lose a second in the middle of one
+                    start = time.process_time()
+                    label(note)
+                    took.append(time.process_time() - start)
+                self.assertLess(min(took), 1.0, "linear: well under a second, not 3.5 s for 10,000 digits")
 
     def test_an_id_or_a_date_in_the_words_before_before_is_still_read(self):
         for note in ("Cancelled in favour of fix-23, before it merged.", "Abandoned in favour of task 2024-05-01 before merging.", "We dropped it in favour of v1.2.3 before it landed."):
