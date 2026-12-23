@@ -83,7 +83,17 @@ public struct WritesKit {
     public var pollInterval: Double = 2
     /// How many of the newest turns paint first.
     public var newestCount = 40
-    public private(set) var entry: LiveIndex.Entry? { didSet { bar?.setConversation(entry); noteHeaderEntry(entry); search.conversationChanged(to: entry?.id) } }
+    public private(set) var entry: LiveIndex.Entry? {
+        didSet {
+            if farMachine != entry?.machine { farMachine = entry?.machine }
+            bar?.setConversation(entry); noteHeaderEntry(entry); search.conversationChanged(to: entry?.id)
+        }
+    }
+    /// The linked machine the conversation on screen lives on, nil for this machine's own. Such a conversation is read only (multi-machine X1).
+    @Published public private(set) var farMachine: String?
+    /// The next look reads the conversation on screen again though its stamp has not moved: its machine did not answer meanwhile, or what
+    /// was read was a copy the node kept from before, so what is on screen may be behind it.
+    private var farReadWhileAway = false
     public private(set) var session: String?
     /// Called after a live update is applied: how many turns were new or changed, and whether the end was followed.
     public var onLiveApplied: ((Int, Bool) -> Void)?
@@ -160,6 +170,8 @@ public struct WritesKit {
     /// and its model has no writer); the agent's state word for a conversation the picker lists (the app sets it; the iPhone app has none).
     @Published var navigation = ReaderNavigation()
     @Published public var hasPicker = true
+    /// The header says a line for each linked machine. Off where the window already says them (Conn's title bar).
+    @Published public var showsMachineLines = true
     /// A reply landed while the window was away from the end (`NewReplyRules`).
     @Published public internal(set) var newReply = false
     public var statusText: (LiveIndex.Entry) -> String? = { _ in nil }
@@ -185,7 +197,7 @@ public struct WritesKit {
     public let copyOnSelect = CopyOnSelect()
 
     /// D1: the message bar's state (`Send/MessageBarModel.swift`); nil where a reader has no bar, and the bar is not drawn (a Watch column's bar is drawn by the column, outside its cover, slice E2).
-    @Published public var bar: MessageBarModel? { didSet { if let bar { wirePermissions(bar) }; bar?.setConversation(entry); watchBar(); watchBarSender() } }
+    @Published public var bar: MessageBarModel? { didSet { if let bar { wirePermissions(bar) }; bar?.machines = machines; bar?.setConversation(entry); watchBar(); watchBarSender() } }
     /// The bar's changes, which move the faded copies at the end of the text (ROADMAP N174, `ReaderModel+Pending.swift`).
     var barWatch: AnyCancellable?
     /// The conversation whose turns are in the text now: a faded copy is laid under its own conversation and no other.
@@ -262,6 +274,9 @@ public struct WritesKit {
 
     var generation = 0
     private var openTask: Task<Void, Never>?
+    /// The read of the whole object runs off the main thread, out of `openTask`'s reach: it is cancelled with it, so that leaving a
+    /// conversation of a machine that fell silent frees its connection.
+    private var wholeTask: Task<LiveConversation, Error>?
     private var pollTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
     private var visible = false
@@ -297,7 +312,7 @@ public struct WritesKit {
     /// Shows a session's conversation, at a turn when `message` names one. Asking again for the conversation on screen only moves to the turn.
     public func show(session s: String?, message: String? = nil) {
         guard let s, !s.isEmpty else {
-            generation += 1; openTask?.cancel(); pollTask?.cancel()
+            generation += 1; openTask?.cancel(); wholeTask?.cancel(); pollTask?.cancel()
             session = nil; entry = nil; phase = .missing; newReply = false
             ClipMemory.shared.clear()
             resetDocuments()
@@ -330,7 +345,7 @@ public struct WritesKit {
         stats = OpenStats()
         generation += 1
         let gen = generation
-        openTask?.cancel(); pollTask?.cancel()
+        openTask?.cancel(); wholeTask?.cancel(); pollTask?.cancel()
         marks.refreshSoon()
         openTask = Task { await self.open(gen, session: s) }
     }
@@ -343,12 +358,34 @@ public struct WritesKit {
         show(session: s, message: nil)
     }
 
-    /// The reader's index, or nil with the failure noted for the Synced line and the badge; a failure of a conversation that has been left is not.
+    /// The reader's index, or nil with the failure noted for the Synced line and the badge. A read for a conversation that has been left, or one
+    /// cut short because the reader left the screen (which cancels the poll's task), is no failure and is not noted.
     private func readIndex(_ gen: Int) async -> LiveIndex? {
         do { return try await source.index() } catch {
-            if gen == generation { noteSyncFailure(Self.describe(error)) }
+            if gen == generation && !Task.isCancelled { noteSyncFailure(Self.describe(error)) }
             return nil
         }
+    }
+
+    /// A conversation's object could not be read, the index just having been. A machine that does not answer is said by the notice, the chip and
+    /// the bar's line, not by the Synced line and the badge. A far read that fails while its machine answers is said there, with its name.
+    private func noteUnread(_ e: LiveIndex.Entry, _ error: Error) {
+        guard let machine = e.machine else { noteSyncFailure(Self.describe(error)); return }
+        if FarRules.trouble(machine, in: machines) != nil { noteSynced() }
+        else { noteSyncFailure("\(FarRules.label(of: machine, in: machines)): \(Self.describe(error))") }
+    }
+
+    /// The notice for a conversation that could not be had. Another machine that does not answer is named, not its request's HTTP code.
+    private func failedPhase(_ e: LiveIndex.Entry, _ error: Error) -> Phase {
+        .failed(NoticeWords.conversationFailed(e.machine.flatMap { FarRules.trouble($0, in: machines) } ?? Self.describe(error)))
+    }
+
+    /// What the link ladder holds against the reader's hop: the notice of a conversation that could not be had. Another machine's is that
+    /// machine's trouble, not this Mac's reader's: only what the Synced line says is held against the hop, in that line's words.
+    public var readerFault: String? {
+        guard case .failed(let why) = phase else { return nil }
+        guard farMachine != nil else { return why }
+        return syncFailing ? header.failure : nil
     }
 
     private func noteIndex(_ index: LiveIndex) {
@@ -383,31 +420,34 @@ public struct WritesKit {
         // A session the reader does not list: the notice shows, and the text of the conversation before it goes (it would stay in memory behind the notice).
         guard let e = index.entry(forSession: s) else { noteSynced(); entry = nil; title = ""; controller.install([]); phase = .missing; startPolling(); return }
         entry = e
+        farReadWhileAway = !FarRules.isUp(e.machine, in: index.machines)
         rememberedOpen(e.cacheKey)
         moveOpenState(to: e)
         title = e.pane ?? String(e.id.prefix(8))
         turnCount = e.turns
         let source = self.source, dir = cacheDir, newestCount = self.newestCount, buttons = self.buttons
         let cachedTask = Task.detached(priority: .userInitiated) { BuildCache.load(dir, id: e.cacheKey) }
-        let wholeTask = Task.detached(priority: .userInitiated) { () throws -> LiveConversation in try LiveConversation.decode(try await source.object(e.object)) }
+        let reading = Task.detached(priority: .userInitiated) { () throws -> LiveConversation in try await source.conversation(of: e) }
+        wholeTask = reading
         let cached = await cachedTask.value
         guard gen == generation else { return }
 
         // The newest turns first: from the newest object when the reader wrote one, else from the whole object below.
         var shownNewest = false
-        if let n = e.newest, let data = try? await source.object(n.object), let conv = try? LiveConversation.decode(data), gen == generation {
+        if let n = e.newest, let conv = try? await source.conversation(of: e, object: n.object), gen == generation {
             await paintNewest(Array(conv.turns.suffix(newestCount)), cached: cached, gen: gen)
             shownNewest = true
         }
         let conv: LiveConversation
-        do { conv = try await wholeTask.value } catch {
+        do { conv = try await reading.value } catch {
             guard gen == generation else { return }
-            noteSyncFailure(Self.describe(error))
-            if shownNewest { wholeReadFailed = true } else { controller.install([]); phase = .failed(NoticeWords.conversationFailed(Self.describe(error))) }
+            noteUnread(e, error)
+            if shownNewest { wholeReadFailed = true } else { controller.install([]); phase = failedPhase(e, error) }
             startPolling()
             return
         }
         guard gen == generation else { return }
+        if conv.isKeptCopy { farReadWhileAway = true }
         noteSynced()
         noteHeaderAgent(conv.agent)
         forgetGone(e.cacheKey, live: Set(conv.turns.map(\.uid)))
@@ -505,8 +545,8 @@ public struct WritesKit {
     /// The conversation is no longer wanted (a Watch column closed): what is being built or polled stops, and the decoded turns go.
     public func release() {
         generation += 1
-        openTask?.cancel(); pollTask?.cancel(); saveTask?.cancel(); outputsTask?.cancel()
-        openTask = nil; pollTask = nil; saveTask = nil; outputsTask = nil
+        openTask?.cancel(); wholeTask?.cancel(); pollTask?.cancel(); saveTask?.cancel(); outputsTask?.cancel()
+        openTask = nil; wholeTask = nil; pollTask = nil; saveTask = nil; outputsTask = nil
         setVisible(false)  // the marks' and the permission asks' reads stop too
         controller.onInstalledChange = nil  // a closed column's view may still move: nothing of it starts again
         turnsByUID = [:]
@@ -599,10 +639,10 @@ public struct WritesKit {
         }
         guard case .idle = stepOutputs else { return }
         stepOutputs = .loading
-        let source = self.source, gen = generation
+        let source = self.source, gen = generation, machine = entry?.machine
         outputsTask = Task { [weak self] in
             do {
-                let map = try await source.stepOutputs(conversation: conversation)
+                let map = try await source.stepOutputs(conversation: conversation, machine: machine)
                 guard let self, !Task.isCancelled, gen == self.generation, self.outputsConversation == conversation else { return }
                 self.outputsStamp = self.entry?.stamp
                 self.stepOutputs = .ready(map)
@@ -963,10 +1003,29 @@ public struct WritesKit {
         if phase == .missing || { if case .failed = phase { return true }; return false }() {
             guard let s = session else { return }
             let gen = generation
-            guard let index = await readIndex(gen) else { return }
+            guard let index = await readIndex(gen), gen == generation else { return }
             noteIndex(index)
-            guard index.entry(forSession: s) != nil else { noteSynced(); return }
+            guard let found = index.entry(forSession: s) else {
+                // A failure notice about a session the list does not have (its machine's list no longer does, or the list could not be read
+                // before) would stand for good, so the session is opened once more, which says that there is no transcript.
+                if case .failed = phase { pollTask?.cancel(); pollTask = nil; show(session: s, message: pendingMessage) } else { noteSynced() }
+                return
+            }
             guard phase != .loading else { return }
+            // Another machine's conversation is read first and opened only once it can be had: opening it at every look would swap the read-only
+            // line for the message bar and back. The node gives a copy it kept even while the machine is away.
+            if case .failed = phase, entry != nil, found.machine != nil {
+                do { _ = try await source.conversation(of: found) } catch {
+                    guard gen == generation, !Task.isCancelled else { return }
+                    noteUnread(found, error)
+                    if entry != found { entry = found; if let p = found.pane { title = p } }
+                    // Set only when it says something new: a phase set again is published again.
+                    let notice = failedPhase(found, error)
+                    if phase != notice { phase = notice }
+                    return
+                }
+                guard gen == generation else { return }
+            }
             pollTask?.cancel(); pollTask = nil
             show(session: s, message: pendingMessage)
             return
@@ -976,14 +1035,19 @@ public struct WritesKit {
         guard let index = await readIndex(gen), gen == generation else { return }
         noteIndex(index)
         refreshSessionRefs()  // C5: a label that came or went is a link made or taken out, in place
+        let up = FarRules.isUp(e.machine, in: index.machines)
+        if !up { farReadWhileAway = true }
+        // Another machine that answers again is read once more, as the page does: a kept copy can carry the stamp of its last list.
+        let again = up && farReadWhileAway
         guard let fresh = index.conversations.first(where: { $0.id == e.id }) ?? session.flatMap({ index.entry(forSession: $0) }),
-              fresh.stamp != e.stamp || fresh.object != e.object else { noteSynced(); return }
+              fresh.stamp != e.stamp || fresh.object != e.object || again else { noteSynced(); return }
         let conv: LiveConversation
-        do { conv = try LiveConversation.decode(try await source.object(fresh.object)) } catch {
-            if gen == generation { noteSyncFailure(Self.describe(error)) }
+        do { conv = try await source.conversation(of: fresh) } catch {
+            if gen == generation && !Task.isCancelled { noteUnread(fresh, error) }
             return
         }
         guard gen == generation else { return }
+        farReadWhileAway = !up || conv.isKeptCopy
         noteSynced()
         moveOpenState(to: fresh)
         entry = fresh
@@ -1097,7 +1161,7 @@ public actor CacheWarmer {
             let due = readers.filter { warmed[$0]?[e.cacheKey] != e.stamp }
             if due.isEmpty { continue }
             if Task.isCancelled { return }
-            guard let data = try? await source.object(e.object), let conv = try? LiveConversation.decode(data) else { continue }
+            guard let conv = try? await source.conversation(of: e) else { continue }
             for withMarks in due {
                 let folder = ReaderModel.cacheFolder(in: dir, withMarks: withMarks)
                 let cached = BuildCache.load(folder, id: e.cacheKey)

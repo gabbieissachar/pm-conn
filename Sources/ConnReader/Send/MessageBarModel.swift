@@ -166,6 +166,11 @@ public struct BarNotice: Equatable, Sendable {
     public func boxChanged() { for e in extensions { e.boxChanged(in: self) } }
     public func selectionChanged() { boxChanged() }
 
+    /// The linked machines the list names, for the one line another machine's conversation has in the bar's place (`ReaderModel` keeps it).
+    public var machines: [MachineStatus] = [] { didSet { if machines != oldValue && farMachine != nil { redraw() } } }
+    /// The linked machine the conversation on screen lives on. Such a conversation is read only: the bar takes and sends nothing.
+    public var farMachine: String? { entry?.machine }
+
     /// The agent's name, for "Message <name>".
     public var name: String { entry.map(SendNames.name(of:)) ?? "" }
 
@@ -276,6 +281,7 @@ public struct BarNotice: Equatable, Sendable {
     /// Why Send is off for now, in the page's words, or nil. The box itself is locked only while the window is open here.
     public var disabledReason: String? {
         if entry == nil { return "Pick an agent to message." }
+        if let farMachine { return FarRules.barLine(farMachine, in: machines) }
         if sender == nil { return WritesWords.barOff }
         if case .refused(let why) = readiness {
             // A blocked agent gets the bar's own words: at a prompt that can be answered on the card above, they point there instead of at Herdr.
@@ -292,12 +298,12 @@ public struct BarNotice: Equatable, Sendable {
 
     /// Whether the box takes typing: not while there is nothing to send to, and not while its message is in the window. It takes typing with writes off too (slice Q1):
     /// the draft is kept per conversation, so nothing typed is lost, and Send comes back when writes are on.
-    public var boxEnabled: Bool { entry != nil && !heldHere }
+    public var boxEnabled: Bool { entry != nil && farMachine == nil && !heldHere }
 
     /// Sending is switched off in the reader (no sender), as opposed to a refusal for this conversation.
     public var writesOff: Bool { sender == nil }
     /// The Turn on button is drawn: writes are off and something can turn them on.
-    public var canTurnOn: Bool { writesOff && onTurnOn != nil && entry != nil }
+    public var canTurnOn: Bool { writesOff && onTurnOn != nil && entry != nil && farMachine == nil }
     public func turnOn() { onTurnOn?() }
 
     /// Turn on was pressed and the launch does not allow writes (`WritesWords.cannotTurnOn`): the bar says so, as it says a refusal.
@@ -374,6 +380,8 @@ public struct BarNotice: Equatable, Sendable {
 
     /// A key in the box, before the text view's own handling: true when the bar took it (Enter sends, Escape takes back or closes).
     public func handle(_ key: BarKey) -> Bool {
+        // Another machine's conversation is read only: no key sends or adds to a batch, the extensions' keys included.
+        if farMachine != nil { return false }
         // While the message is in its window, Enter (with Cmd or Ctrl too) sends it now, ahead of what an extension does with the key (the page's).
         if heldHere && (key == .enter || key == .addEnter) { sendNow(); return true }
         for hook in keyHooks where hook(key) { return true }
@@ -462,10 +470,10 @@ public struct BarNotice: Equatable, Sendable {
     }
 
     /// Asks the extensions to take pictures from the pasteboard (the text view calls this when the box has no words to paste).
-    public func paste(images: [PickedFile]) -> Bool { !images.isEmpty && extensions.contains { $0.paste(images: images, in: self) } }
+    public func paste(images: [PickedFile]) -> Bool { farMachine == nil && !images.isEmpty && extensions.contains { $0.paste(images: images, in: self) } }
 
     /// Items dropped on the bar.
-    public func drop(_ providers: [NSItemProvider]) -> Bool { extensions.contains { $0.drop(providers, in: self) } }
+    public func drop(_ providers: [NSItemProvider]) -> Bool { farMachine == nil && extensions.contains { $0.drop(providers, in: self) } }
 
     /// Says something passing on the bar's line: `isError` words are shown in red and stay longer.
     public func notify(_ words: String, isError: Bool = false) {
@@ -478,8 +486,10 @@ public struct BarNotice: Equatable, Sendable {
     }
     private var noticeCounter = 0
 
-    /// A Reply or an "Ask about this" puts a pointer on the bar and keeps what is typed. False while a message is in its window.
+    /// A Reply or an "Ask about this" puts a pointer on the bar and keeps what is typed. False while a message is in its window, and for
+    /// another machine's conversation, where nothing is sent.
     @discardableResult public func point(_ t: DraftTarget) -> Bool {
+        if farMachine != nil { return false }
         if isHeld {
             if let c = conversation { fail(heldHere ? "The message is in its Undo window. Undo it first, or wait a moment." : Self.anotherHeld, conversation: c) }
             return false

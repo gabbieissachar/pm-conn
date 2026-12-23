@@ -84,7 +84,8 @@ import SwiftUI
 
     /// The session ids of the conversation on screen, as the page's `session.ids || [session.id]`; a pin or a queue is kept under any of them.
     public var conversationIDs: [String] {
-        guard let e = host?.entry else { return [] }
+        // Another machine's conversation keeps its marks on that machine: this machine's lists say nothing about it, and nothing is added to them for it.
+        guard let e = host?.entry, e.machine == nil else { return [] }
         var ids = e.ids
         if !ids.contains(e.id) { ids.insert(e.id, at: 0) }
         return Array(ids.prefix(64))
@@ -107,6 +108,7 @@ import SwiftUI
 
     private func ids(ofConversation conv: String) -> [String] {
         let e = host?.conversations.first { $0.id == conv } ?? (host?.entry?.id == conv ? host?.entry : nil)
+        guard e?.machine == nil else { return [] }
         var ids = e?.ids ?? []
         if !ids.contains(conv) { ids.insert(conv, at: 0) }
         return Array(ids.prefix(64))
@@ -270,7 +272,7 @@ import SwiftUI
 
     /// The turn a button was on, its conversation and the key of the part; nil (with a notice) when a mark cannot be kept for it.
     private func target(_ uid: String, _ part: MarkPart) -> (turn: Turn, conv: String, key: String)? {
-        guard let host, let conv = host.entry?.id, let turn = host.turn(uid) else { return nil }
+        guard let host, host.entry?.machine == nil, let conv = host.entry?.id, let turn = host.turn(uid) else { return nil }
         guard MarksStore.validUID(uid), MarksStore.validConv(conv) else { notify("The reader cannot keep a mark for this turn: its id is not one the reader accepts.", error: true); return nil }
         return (turn, conv, MarksStore.key(uid, part))
     }
@@ -321,7 +323,7 @@ import SwiftUI
     /// conversation the reply was in, whatever is on screen by then.
     public func done(_ key: String) async {
         guard canWrite else { notify(Self.writesOffText, error: true); return }
-        guard let conv = conversation else { return }
+        guard host?.entry?.machine == nil, let conv = conversation else { return }
         let ids = conversationIDs
         guard let data = await send(.queue, MarksStore.queueRemoveBody(conv: conv, ids: ids, key: key), failure: "Could not mark the reply done") else { return }
         let removed = MarksStore.queueItems(data, field: "removed")
@@ -331,7 +333,7 @@ import SwiftUI
 
     public func clearQueue() async {
         guard canWrite else { notify(Self.writesOffText, error: true); return }
-        guard let conv = conversation else { return }
+        guard host?.entry?.machine == nil, let conv = conversation else { return }
         let ids = conversationIDs
         guard let data = await send(.queue, MarksStore.queueClearBody(conv: conv, ids: ids), failure: "Could not clear the queue") else { return }
         let cleared = MarksStore.queueItems(data, field: "cleared")

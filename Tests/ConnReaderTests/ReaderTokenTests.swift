@@ -360,14 +360,14 @@ import Foundation
         let (server, _) = try await makeServer(outputs: outputs)
         defer { server.stop() }
         let source = HTTPReaderSource(base: server.base)
-        let got = try await source.stepOutputs(conversation: Self.conv)
+        let got = try await source.stepOutputs(conversation: Self.conv, machine: nil)
         #expect(got == outputs)
         let seen = server.seen.filter { $0.path == "/api/transcript-reader/steps" }
         #expect(seen.count == 1 && seen[0].method == "GET" && seen[0].tokenOK && seen[0].status == 200 && !seen[0].fetchMetadata)
         #expect(server.pageFetches == 1, "the same token as the objects")
         // A restart is followed as for any read.
         server.restart()
-        #expect(try await source.stepOutputs(conversation: Self.conv) == outputs)
+        #expect(try await source.stepOutputs(conversation: Self.conv, machine: nil) == outputs)
         #expect(server.pageFetches == 2)
     }
 
@@ -375,21 +375,21 @@ import Foundation
         let (server, _) = try await makeServer()
         defer { server.stop() }
         let source = HTTPReaderSource(base: server.base)
-        #expect(try await source.stepOutputs(conversation: Self.conv).isEmpty)
+        #expect(try await source.stepOutputs(conversation: Self.conv, machine: nil).isEmpty)
         for bad in ["", "a/b", "../x", "x y", String(repeating: "a", count: 65), "a?b=c"] {
-            await #expect(throws: ReaderSourceError.badPath(bad)) { _ = try await source.stepOutputs(conversation: bad) }
+            await #expect(throws: ReaderSourceError.badPath(bad)) { _ = try await source.stepOutputs(conversation: bad, machine: nil) }
         }
         #expect(server.seen.filter { $0.path.hasPrefix("/api/") }.count == 1, "only the good one went out")
         server.refuseObjects = true
-        await #expect(throws: ReaderSourceError.status(403)) { _ = try await source.stepOutputs(conversation: Self.conv) }
+        await #expect(throws: ReaderSourceError.status(403)) { _ = try await source.stepOutputs(conversation: Self.conv, machine: nil) }
     }
 
     @Test func theFolderSourceReadsTheSameFile() async throws {
         let outputs = ["t1:2": "from a folder"]
         let (_, scratch) = try await makeServer(outputs: outputs)
         let folder = FolderReaderSource(folder: scratch.appendingPathComponent("live"))
-        #expect(try await folder.stepOutputs(conversation: Self.conv) == outputs)
-        #expect(try await folder.stepOutputs(conversation: "nothing-here").isEmpty)
+        #expect(try await folder.stepOutputs(conversation: Self.conv, machine: nil) == outputs)
+        #expect(try await folder.stepOutputs(conversation: "nothing-here", machine: nil).isEmpty)
         // A value that is not text is left out, never a failure.
         let odd = Data(#"{"status":"ok","outputs":{"a":"text","b":5,"c":null,"d":["x"]}}"#.utf8)
         #expect(StepOutputsFile.decode(odd) == ["a": "text"])

@@ -41,7 +41,7 @@ struct DocumentPane: View {
             if model.turnBehind != nil {
                 DocumentsPill("\u{2190} Back to the turn", help: "The turn whose reply named this file", id: "native-reader-docs-back") { model.backToTurn() }
             }
-            if model.bar != nil {
+            if model.canMessageAboutDocument {
                 DocumentsPill("Message about this file", help: DocBrowse.messageHelp(kind: DocBrowse.kind(of: file)), id: "native-reader-docs-message") { model.messageAboutDocument() }
             }
             if model.canOpenInEditor(file) {

@@ -58,6 +58,8 @@ final class FakeReaderServer: @unchecked Sendable {
     private var _bodies: [Data] = []
     private var _dropPosts = false
     private var _holdPosts = false
+    private var _keptFar = false
+    private var _holdFar = false
     private var _postDelay: Double = 0
     private var _held: [NWConnection] = []
 
@@ -124,6 +126,10 @@ final class FakeReaderServer: @unchecked Sendable {
     var dropPosts: Bool { get { lock.withLock { _dropPosts } } set { lock.withLock { _dropPosts = newValue } } }
     /// A POST the guard let through is never answered and its connection stays open, as when the reader hangs: the client's own timeout ends it.
     var holdPosts: Bool { get { lock.withLock { _holdPosts } } set { lock.withLock { _holdPosts = newValue } } }
+    /// Another machine's object is answered with the copy the node kept from before, and says so (`X-Peer-Cached`), as `api.js` does.
+    var keptFar: Bool { get { lock.withLock { _keptFar } } set { lock.withLock { _keptFar = newValue } } }
+    /// A read of another machine's object is never answered and its connection stays open, as while the node waits on a machine that fell silent.
+    var holdFar: Bool { get { lock.withLock { _holdFar } } set { lock.withLock { _holdFar = newValue } } }
     /// A POST's answer is sent this many seconds late, as the send route answers only after it typed the message and read the log.
     var postDelay: Double { get { lock.withLock { _postDelay } } set { lock.withLock { _postDelay = newValue } } }
     /// The body of every POST that reached a handler, in order (a test's own data, in memory).
@@ -236,7 +242,9 @@ final class FakeReaderServer: @unchecked Sendable {
             guard tokenOK, !_refuseObjects else { return text(403, "Missing or invalid token") }
             guard rel.range(of: "^(index|[sna]/[A-Za-z0-9_-]{1,64}|m/[a-z][a-z0-9-]{0,15}/s/[A-Za-z0-9_-]{1,64})\\.json$", options: .regularExpression) != nil,
                   let data = try? Data(contentsOf: folder.appendingPathComponent(rel)) else { return text(404, "Not found") }
-            return (200, ["Content-Type: application/json; charset=utf-8"], data)
+            let far = rel.hasPrefix("m/")
+            if far && _holdFar { return (-2, [], Data()) }
+            return (200, ["Content-Type: application/json; charset=utf-8"] + (far && _keptFar ? ["X-Peer-Cached: 1797000000000"] : []), data)
         }
         lock.withLock {
             _seen.append(Seen(method: method, path: path, host: host, hasToken: sent != nil, tokenOK: sent != nil && sent == _token,

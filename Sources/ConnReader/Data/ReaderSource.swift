@@ -7,14 +7,28 @@ public protocol ReaderSource: Sendable {
     func index() async throws -> LiveIndex
     /// An object the index names (`s/<id>.json`, `n/<id>.json`), as bytes.
     func object(_ path: String) async throws -> Data
+    /// The object, and whether what came is the copy the reader's node kept from before. A source that is no server keeps none.
+    func object(noting path: String) async throws -> (data: Data, keptCopy: Bool)
     /// The tool output of one conversation's steps, by `<turn id>:<step number>` (the page's `GET steps?conv=<id>`): fetched when a step's
-    /// sheet needs it. A conversation with no output kept gives an empty dictionary.
-    func stepOutputs(conversation id: String) async throws -> [String: String]
+    /// sheet needs it. `machine` is the linked machine the conversation lives on (the page's `&machine=<id>`), nil for this one. A conversation
+    /// with no output kept gives an empty dictionary.
+    func stepOutputs(conversation id: String, machine: String?) async throws -> [String: String]
 }
 
 extension ReaderSource {
     /// A source with no outputs (a stand-in that keeps none).
-    public func stepOutputs(conversation id: String) async throws -> [String: String] { [:] }
+    public func stepOutputs(conversation id: String, machine: String?) async throws -> [String: String] { [:] }
+
+    public func object(noting path: String) async throws -> (data: Data, keptCopy: Bool) { (try await object(path), false) }
+
+    /// A listed conversation as turns: the one way the reader reads a conversation the list names, so another machine's is always marked
+    /// as that machine's. `object` is the entry's newest object where it has one; the whole object otherwise.
+    public func conversation(of entry: LiveIndex.Entry, object path: String? = nil) async throws -> LiveConversation {
+        let read = try await object(noting: path ?? entry.object)
+        var conversation = try LiveConversation.decode(read.data, machine: entry.machine)
+        conversation.isKeptCopy = read.keptCopy
+        return conversation
+    }
 }
 
 enum StepOutputsFile {
@@ -51,6 +65,13 @@ enum ObjectPath {
 
     /// A machine's id as the reader writes it: a lowercase letter, then up to 15 lowercase letters, digits or hyphens.
     static func validMachine(_ m: String) -> Bool { m.range(of: "^[a-z][a-z0-9-]{0,15}\\z", options: .regularExpression) != nil }
+
+    /// The machine an object's path lies under (`m/<machine>/...`); nil for this machine's own.
+    static func machine(of p: String) -> String? {
+        let parts = p.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count > 2, parts[0] == "m", validMachine(String(parts[1])) else { return nil }
+        return String(parts[1])
+    }
 }
 
 /// Refuses every redirect. URLSession copies a request's headers onto the request a redirect names, so a redirect to another host would
@@ -67,7 +88,9 @@ final class ReaderTransport: @unchecked Sendable {
         let c = URLSessionConfiguration.ephemeral
         c.requestCachePolicy = .reloadIgnoringLocalCacheData
         c.timeoutIntervalForRequest = 15
-        c.httpMaximumConnectionsPerHost = 2
+        // Every column, the polls and the writer share these, and a read of a machine that fell silent holds one until it times out: the
+        // limit leaves room for this Mac's own reads and sends. A browser gives the web page as many.
+        c.httpMaximumConnectionsPerHost = 6
         // Straight to loopback, whatever proxy the system names: the token header must not go through one.
         c.connectionProxyDictionary = [:]
         session = URLSession(configuration: c, delegate: NoRedirects(), delegateQueue: nil)
@@ -109,16 +132,19 @@ public struct HTTPReaderSource: ReaderSource {
 
     public func index() async throws -> LiveIndex { try JSONDecoder().decode(LiveIndex.self, from: try await get("index.json")) }
 
-    public func object(_ path: String) async throws -> Data {
+    public func object(_ path: String) async throws -> Data { try await object(noting: path).data }
+
+    public func object(noting path: String) async throws -> (data: Data, keptCopy: Bool) {
         guard ObjectPath.valid(path) else { throw ReaderSourceError.badPath(path) }
-        return try await get(path)
+        return try await connection.getNoting(try connection.absolute(path))
     }
 
     /// The reader's route for a conversation's step outputs (`GET /api/transcript-reader/steps?conv=<id>`, at the root of the server the lite
     /// page's folder is on): a GET with the same token as the objects.
-    public func stepOutputs(conversation id: String) async throws -> [String: String] {
+    public func stepOutputs(conversation id: String, machine: String?) async throws -> [String: String] {
         guard StepOutputsFile.validID(id) else { throw ReaderSourceError.badPath(id) }
-        let data = try await get("/api/transcript-reader/steps?conv=\(id)")
+        if let machine, !ObjectPath.validMachine(machine) { throw ReaderSourceError.badPath(machine) }
+        let data = try await get("/api/transcript-reader/steps?conv=\(id)" + (machine.map { "&machine=\($0)" } ?? ""))
         return await Task.detached(priority: .userInitiated) { StepOutputsFile.decode(data) }.value
     }
 }
@@ -139,10 +165,12 @@ public struct FolderReaderSource: ReaderSource {
         return try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url, options: .mappedIfSafe) }.value
     }
 
-    /// `steps/<id>.json` in the folder (the made-up data's layout): none when the file is not there.
-    public func stepOutputs(conversation id: String) async throws -> [String: String] {
+    /// `steps/<id>.json` in the folder, `m/<machine>/steps/<id>.json` for another machine's (the made-up data's layout): none when the file
+    /// is not there.
+    public func stepOutputs(conversation id: String, machine: String?) async throws -> [String: String] {
         guard StepOutputsFile.validID(id) else { throw ReaderSourceError.badPath(id) }
-        let url = folder.appendingPathComponent("steps/\(id).json")
+        if let machine, !ObjectPath.validMachine(machine) { throw ReaderSourceError.badPath(machine) }
+        let url = folder.appendingPathComponent((machine.map { "m/\($0)/" } ?? "") + "steps/\(id).json")
         return await Task.detached(priority: .userInitiated) { (try? Data(contentsOf: url)).map(StepOutputsFile.decode) ?? [:] }.value
     }
 }

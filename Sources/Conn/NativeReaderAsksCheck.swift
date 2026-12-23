@@ -23,7 +23,7 @@ actor AsksRouteStandIn: ReaderRouteSource {
     }
     func index() async throws -> LiveIndex { throw ReaderSourceError.status(404) }
     func object(_ path: String) async throws -> Data { throw ReaderSourceError.status(404) }
-    func stepOutputs(conversation id: String) async throws -> [String: String] { [:] }
+    func stepOutputs(conversation id: String, machine: String?) async throws -> [String: String] { [:] }
 }
 
 @MainActor

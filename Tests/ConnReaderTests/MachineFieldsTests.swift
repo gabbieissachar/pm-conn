@@ -19,7 +19,9 @@ import Foundation
         for b in bad { #expect(!ObjectPath.valid(b), "\(b.debugDescription)") }
     }
 
-    @Test func aFarEntryCarriesItsMachineAndAnyOtherValueReadsAsNone() throws {
+    /// A value that is no machine id reads as none, but for an object under `m/<machine>/`: the folder says whose it is, so a far text is never
+    /// taken for this machine's, which would turn its actions on.
+    @Test func aFarEntryCarriesItsMachineAndTheObjectFolderSaysItWhereTheFieldDoesNot() throws {
         let idx = try decode(["conversations": [
             ["id": "a", "object": "m/sigma/s/a.json", "machine": "sigma"],
             ["id": "b", "object": "s/b.json"],
@@ -27,7 +29,7 @@ import Foundation
             ["id": "d", "object": "m/sigma/s/d.json", "machine": 7],
             ["id": "e", "object": "m/sigma/s/e.json", "machine": NSNull()],
         ]])
-        #expect(idx.conversations.map(\.machine) == ["sigma", nil, nil, nil, nil])
+        #expect(idx.conversations.map(\.machine) == ["sigma", nil, nil, "sigma", "sigma"])
         #expect(idx.conversations.count == 5, "an entry with a bad machine is still listed")
     }
 
@@ -113,7 +115,7 @@ import Foundation
         await #expect(throws: ReaderSourceError.badPath("m/sigma/n/conv-1.json")) { _ = try await http.object("m/sigma/n/conv-1.json") }
     }
 
-    @Test @MainActor func aFarEntryWithNoMachineButAFarObjectStillOpensAndHasNoChip() async throws {
+    @Test @MainActor func aFarEntryWithNoMachineButAFarObjectStillOpensAsThatMachines() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("reader-far2-\(UUID().uuidString)")
         try FakeReaderData.write([.init(id: "conv-1", pane: "One", exchanges: FakeReaderData.exchanges(id: "conv-1", turns: 6, seed: 2))], to: dir)
         let far = dir.appendingPathComponent("m/sigma/s")
@@ -128,6 +130,6 @@ import Foundation
         let model = ReaderModel(source: FolderReaderSource(folder: dir), cacheDir: cache)
         model.show(session: "conv-1")
         try await waitOnMain({ model.phase == .ready && model.whole }, sourceLocation: #_sourceLocation)
-        #expect(model.phase == .ready && model.entry?.machine == nil && model.turnCount == 6)
+        #expect(model.phase == .ready && model.farMachine == "sigma" && model.turnCount == 6)
     }
 }

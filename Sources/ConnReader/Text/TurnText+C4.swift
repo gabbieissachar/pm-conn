@@ -32,6 +32,7 @@ extension TurnTextMaker {
         // Each row is built into a scratch builder by the reply's own `inline`, then copied into the turn with the box flags set, so the
         // reply's inline rules (links, paths, pictures) apply here without a change to them.
         var scratch = TurnTextBuilder(uid: "", hash: 0)
+        scratch.paths = b.paths
         let note = FontKey(size: PageTokens.Size.who)
         let text = FontKey(size: PageTokens.Size.asks)   // the page's `.asks`: 15
         for (n, row) in drawn.enumerated() {

@@ -28,7 +28,8 @@ extension ReaderModel: SearchHost {
 
     func searchName(of conversation: String) -> String {
         guard let e = conversations.first(where: { $0.id == conversation }) else { return "Conversation" }
-        return e.pane ?? String(e.id.prefix(8))
+        let name = e.pane ?? String(e.id.prefix(8))
+        return e.machine.map { "\(FarRules.label(of: $0, in: machines)) \u{00B7} \(name)" } ?? name
     }
 
     func searchIsPinned(_ key: String) -> Bool { marks.store.isPinned(key) }

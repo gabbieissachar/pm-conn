@@ -18,7 +18,7 @@ enum NativeReaderHeaderCheck {
         init(folder: URL) { self.folder = FolderReaderSource(folder: folder) }
         func index() async throws -> LiveIndex { try await folder.index() }
         func object(_ path: String) async throws -> Data { try await folder.object(path) }
-        func stepOutputs(conversation id: String) async throws -> [String: String] { try await folder.stepOutputs(conversation: id) }
+        func stepOutputs(conversation id: String, machine: String?) async throws -> [String: String] { try await folder.stepOutputs(conversation: id, machine: machine) }
         func route(_ path: String) async throws -> Data {
             guard path == "/api/transcript-reader/state" else { throw ReaderSourceError.status(404) }
             return try JSONSerialization.data(withJSONObject: ["status": "ok", "board": ["page": "/setup/transcript-reader/board/", "boards": [FX.navigationSession: "board-1"]]] as [String: Any])

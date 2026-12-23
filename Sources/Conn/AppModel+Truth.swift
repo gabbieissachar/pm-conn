@@ -129,7 +129,7 @@ extension AppModel {
         case .idle: return .notOpened
         case .loading: return .loading
         case .ready, .missing: return .ready              // the reader answered; "missing" is only that it lists no conversation for this session
-        case .failed(let why): return .failed(why)
+        case .failed: return nativeReader.readerFault.map { .failed($0) } ?? .ready
         }
     }
 }

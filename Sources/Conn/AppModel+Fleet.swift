@@ -123,7 +123,7 @@ extension AppModel {
         openAsks.setPeer(url: url, sessions: peerAskSessions)
     }
 
-    /// Whether the agent runs on a machine other than the first one, whose conversations this Mac's reader does not list (no node on this Mac reads another machine's transcripts yet).
+    /// Whether the agent runs on a machine other than the first one. Choosing such an agent opens no conversation yet, though the reader's merged list can name one (ROADMAP N242).
     func isOnAnotherMachine(_ agent: Agent) -> Bool { agent.machine != primaryMachineID }
 
     /// The machine the notice over the Reader column names: the selected agent's, when it is not the first one.

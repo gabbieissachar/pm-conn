@@ -50,7 +50,7 @@ struct StepSheetView: View {
                 Text(c.position).font(.system(size: 12)).foregroundStyle(.secondary).accessibilityIdentifier("native-reader-step-position")
                 Button("Next \u{203A}") { model.moveStep(by: 1) }.disabled(!c.canNext).keyboardShortcut(.rightArrow, modifiers: [])
                 Spacer(minLength: 4)
-                if model.bar != nil { Button("Ask about this") { model.askAboutStep() }.help("Reply to the agent about this step").accessibilityIdentifier("native-reader-step-ask") }
+                if model.bar != nil && model.farMachine == nil { Button("Ask about this") { model.askAboutStep() }.help("Reply to the agent about this step").accessibilityIdentifier("native-reader-step-ask") }
                 Button("Close") { model.closeStep() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("native-reader-step-close")
             }
             .buttonStyle(.borderless)

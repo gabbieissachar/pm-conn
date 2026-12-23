@@ -53,7 +53,7 @@ extension ReaderModel {
 
     /// "Ask about this" on the open step's sheet: closes the sheet and points the bar at the step.
     public func askAboutStep() {
-        guard let bar, !bar.isHeld, let s = sheet, let t = turn(s.uid) else { return }
+        guard farMachine == nil, let bar, !bar.isHeld, let s = sheet, let t = turn(s.uid) else { return }
         let index = s.index
         closeStep()
         bar.pointAtStep(turn: t, index: index)

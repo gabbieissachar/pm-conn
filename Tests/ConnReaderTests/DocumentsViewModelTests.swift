@@ -28,7 +28,7 @@ import AppKit
         let gate: Gate
         func index() async throws -> LiveIndex { try await base.index() }
         func object(_ path: String) async throws -> Data { try await base.object(path) }
-        func stepOutputs(conversation id: String) async throws -> [String: String] { try await base.stepOutputs(conversation: id) }
+        func stepOutputs(conversation id: String, machine: String?) async throws -> [String: String] { try await base.stepOutputs(conversation: id, machine: machine) }
         func read(_ request: DocumentRequest) async throws -> Data {
             if case .openFile = request { await gate.wait() }
             return try await base.read(request)
@@ -48,7 +48,7 @@ import AppKit
         func forget() { keep(false) }
         func index() async throws -> LiveIndex { try await base.index() }
         func object(_ path: String) async throws -> Data { try await base.object(path) }
-        func stepOutputs(conversation id: String) async throws -> [String: String] { try await base.stepOutputs(conversation: id) }
+        func stepOutputs(conversation id: String, machine: String?) async throws -> [String: String] { try await base.stepOutputs(conversation: id, machine: machine) }
         func read(_ request: DocumentRequest) async throws -> Data {
             if case .openFile = request { keep(true) }
             if case .picture = request, !isKnown { return Data(#"{"status":"error","code":"not_listed","message":"That file is not on the page. Sync to rebuild it."}"#.utf8) }

@@ -79,7 +79,7 @@ extension ReaderModel {
 
     /// The conversations the menu lists, in the page's order (`PickerRules.sections`).
     public var pickerSections: [PickerSection] {
-        PickerRules.sections(conversations, starred: navigation.starred, current: entry?.id, status: statusText)
+        PickerRules.sections(conversations, starred: navigation.starred, current: entry?.id, machines: machines, status: statusText)
     }
 
     /// A choice in the menu: that conversation is shown. A row names a conversation by its id; one the index dropped while the menu was open is not shown.
@@ -100,6 +100,8 @@ extension ReaderModel {
     /// Why the star cannot be pressed now, or nil when it can: no conversation, or the writes setting is off (`writer` is nil).
     public var starDisabledReason: String? {
         if entry == nil { return "There is no conversation to star." }
+        // A star posted here is kept on this machine; another machine keeps its own.
+        if let machine = entry?.machine { return FarRules.starReason(machine, in: machines) }
         if writer == nil { return WritesWords.controlOff }
         if navigation.starring { return "Changing the star." }
         return nil
@@ -109,7 +111,7 @@ extension ReaderModel {
     /// Stars the conversation on screen, or unstars it by the id its star holds (an older id when `/clear` moved the conversation). One request at a
     /// time. The reader answers with every star, which becomes the list; an answer with none (a stand-in) is applied here. A failure says why for a few seconds.
     public func toggleStar() async {
-        guard let e = entry, let writer, !navigation.starring else { return }
+        guard let e = entry, e.machine == nil, let writer, !navigation.starring else { return }
         let held = PickerRules.starOf(e, in: navigation.starred)
         let conv = held ?? e.id
         guard PickerRules.validConv(conv) else { say("Could not change the star: the reader does not accept this conversation's id.", long: true); return }

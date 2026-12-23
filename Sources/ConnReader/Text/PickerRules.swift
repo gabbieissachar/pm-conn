@@ -59,7 +59,7 @@ public enum PickerRules {
     static func label(_ e: LiveIndex.Entry, parts: [PickerPart], among entries: [LiveIndex.Entry], at index: Int) -> String {
         let short = String(e.id.prefix(8))
         guard let name = e.pane, !name.isEmpty else { return short }
-        let twins = entries.indices.filter { entries[$0].pane == name && parts[$0] == parts[index] }
+        let twins = entries.indices.filter { entries[$0].pane == name && parts[$0] == parts[index] && entries[$0].machine == entries[index].machine }
         return twins.count > 1 ? "\(name) · \(short)" : name
     }
 
@@ -75,8 +75,11 @@ public enum PickerRules {
 
     /// The menu's sections, empty ones left out. Starred first, in the order of `starred` (the list order breaking a tie); then the conversations a live
     /// pane runs, then the rest ("Closed panes"), each newest turn first (`last`), the list order breaking a tie. `current` is the id on screen.
-    /// `status` gives the agent's state word for a conversation (nil: none), and is asked only of the ones a live pane runs.
-    public static func sections(_ entries: [LiveIndex.Entry], starred: [String], current: String? = nil, status: (LiveIndex.Entry) -> String? = { _ in nil }) -> [PickerSection] {
+    /// `status` gives the agent's state word for a conversation (nil: none), and is asked only of this machine's that a live pane runs. Another
+    /// machine's row leads with that machine's name (`machines` has it), and says the state that machine last gave, or "unknown since" while it
+    /// does not answer.
+    public static func sections(_ entries: [LiveIndex.Entry], starred: [String], current: String? = nil, machines: [MachineStatus] = [],
+                                timeZone: TimeZone = .current, status: (LiveIndex.Entry) -> String? = { _ in nil }) -> [PickerSection] {
         let parts = entries.map { part(of: $0, starred: starred) }
         func group(_ p: PickerPart) -> [Int] {
             let at = entries.indices.filter { parts[$0] == p }
@@ -90,9 +93,12 @@ public enum PickerRules {
         }
         func row(_ i: Int) -> PickerRow {
             let e = entries[i]
-            let word = runs(e) ? status(e) : nil
-            return PickerRow(id: e.id, text: text(label: label(e, parts: parts, among: entries, at: i), status: word, turns: e.turns, needs: e.needs),
-                             checked: current.map { c in ids(of: e).contains(c) } ?? false)
+            var word: String?
+            if let m = e.machine { word = FarRules.unknownWords(m, in: machines, timeZone: timeZone) ?? (runs(e) ? FarRules.stateWord(e.paneStatus) : nil) }
+            else if runs(e) { word = status(e) }
+            var words = text(label: label(e, parts: parts, among: entries, at: i), status: word, turns: e.turns, needs: e.needs)
+            if let m = e.machine { words = FarRules.label(of: m, in: machines) + " \u{00B7} " + words }
+            return PickerRow(id: e.id, text: words, checked: current.map { c in ids(of: e).contains(c) } ?? false)
         }
         return [(PickerPart.starred, "Starred"), (.running, "Running"), (.closed, "Closed panes")].compactMap { p, name in
             let at = group(p)

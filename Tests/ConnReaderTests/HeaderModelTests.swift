@@ -46,7 +46,7 @@ import Testing
             if broken { throw ReaderSourceError.status(500) }
             return try await folder.object(path)
         }
-        func stepOutputs(conversation id: String) async throws -> [String: String] { [:] }
+        func stepOutputs(conversation id: String, machine: String?) async throws -> [String: String] { [:] }
     }
 
     private func until(_ done: () -> Bool) async { let t = Date(); while !done() && Date().timeIntervalSince(t) < 30 { try? await Task.sleep(nanoseconds: 20_000_000) } }

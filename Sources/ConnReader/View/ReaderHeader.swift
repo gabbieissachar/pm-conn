@@ -40,6 +40,7 @@ struct ReaderHeader: View {
                 // On a narrow column the folded header keeps the Synced line out, unless it has a warning.
                 if (oneLine || model.syncFailing) && !(search.isOpen && Double(width) <= 440) { HeaderSyncLine(model: model) }
             }
+            if model.showsMachineLines && !search.isOpen { HeaderMachineLines(machines: model.machines) }
             if search.isOpen { SearchPanel(search: search, width: width, height: height) }
         }
         .padding(.horizontal, 12)
@@ -59,8 +60,10 @@ struct ReaderHeader: View {
                 DocumentPicker(model: model)
             } else if model.hasPicker {
                 ConversationPicker(model: model, title: title)
+                machineChip
                 StarButton(model: model)
             } else {
+                machineChip
                 Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
             }
             // The page's `#live` (slice Q1): after the star at every width; the picker is what gives way.
@@ -96,6 +99,13 @@ struct ReaderHeader: View {
         }
     }
 
+    /// Which machine the conversation is on, when it is not this one; in a Watch column too. It sits by the conversation's name and away from
+    /// `live`, since side by side they would read as that machine being live: after the picker, with the star between, and before the name in a
+    /// Watch column, which has no star.
+    @ViewBuilder private var machineChip: some View {
+        if let machine = model.farMachine, !model.documentsOpen { MachineChip(machine: machine, machines: model.machines) }
+    }
+
     private var chevron: some View {
         // While searching the chevron closes the search (`bar-toggle`'s handler); the saved choice is not touched.
         let words = search.isOpen ? SearchLook.closeLabel : open ? "Hide the tabs and controls" : "Show the tabs and controls"
@@ -104,6 +114,53 @@ struct ReaderHeader: View {
             .help(words)
             .accessibilityLabel(words)
             .accessibilityIdentifier("native-reader-header-toggle")
+    }
+}
+
+/// The page's `.mchip`: the name of the machine a conversation is on, muted and dashed while that machine does not answer.
+struct MachineChip: View {
+    let machine: String
+    let machines: [MachineStatus]
+
+    var body: some View {
+        let up = FarRules.isUp(machine, in: machines)
+        Text(FarRules.label(of: machine, in: machines))
+            .font(.system(size: 11, weight: .semibold))
+            .lineLimit(1).truncationMode(.middle)
+            .foregroundStyle(PageTokens.swiftUI(up ? "ink" : "muted"))
+            .padding(.horizontal, 8).padding(.vertical, 2)
+            .background(PageTokens.swiftUI("wash"), in: Capsule())
+            .overlay(Capsule().strokeBorder(PageTokens.swiftUI("line"), style: StrokeStyle(lineWidth: 1, dash: up ? [] : [3, 2])))
+            .frame(maxWidth: 160)
+            .fixedSize(horizontal: true, vertical: false)
+            .help(FarRules.chipHelp(machine, in: machines))
+            .accessibilityLabel(FarRules.chipHelp(machine, in: machines))
+            .accessibilityIdentifier("native-reader-machine-chip")
+    }
+}
+
+/// The page's `#machines`: one line for each linked machine, with a dot for how it is. Nothing on a node with no links.
+struct HeaderMachineLines: View {
+    let machines: [MachineStatus]
+
+    var body: some View {
+        let lines = MachineLine.lines(machines)
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(lines, id: \.id) { line in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Circle().fill(PageTokens.swiftUI(line.tone == .ok ? "ok" : "open")).frame(width: 8, height: 8).accessibilityHidden(true)
+                        Text(line.text)
+                            .font(.system(size: 12, weight: line.tone == .bad ? .semibold : .regular))
+                            .foregroundStyle(PageTokens.swiftUI(line.tone == .ok ? "muted" : line.tone == .warn ? "ink" : "open"))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .help(line.title)
+                    }
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("native-reader-machine-lines")
+        }
     }
 }
 

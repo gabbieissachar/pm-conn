@@ -205,38 +205,45 @@ public enum FakeReaderData {
         public let answerSheets: [[String: Any]]
         /// Fields of the conversation's index entry, over the ones written from the rest (the header's `home`, `where`, `reopened` and a pane record).
         public let entryFields: [String: Any]
-        public init(id: String, pane: String, exchanges: [[String: Any]], outputs: [String: String] = [:], objectFields: [String: Any] = [:], needs: Int = 0, paneLive: Bool = true, answerSheets: [[String: Any]] = [], entryFields: [String: Any] = [:]) {
-            self.id = id; self.pane = pane; self.exchanges = exchanges; self.outputs = outputs; self.objectFields = objectFields; self.needs = needs; self.paneLive = paneLive; self.answerSheets = answerSheets; self.entryFields = entryFields
+        /// The linked machine the conversation lives on: it is written under `m/<machine>/` with `machine` on its entry (multi-machine X1).
+        public let machine: String?
+        public init(id: String, pane: String, exchanges: [[String: Any]], outputs: [String: String] = [:], objectFields: [String: Any] = [:], needs: Int = 0, paneLive: Bool = true, answerSheets: [[String: Any]] = [], entryFields: [String: Any] = [:], machine: String? = nil) {
+            self.id = id; self.pane = pane; self.exchanges = exchanges; self.outputs = outputs; self.objectFields = objectFields; self.needs = needs; self.paneLive = paneLive; self.answerSheets = answerSheets; self.entryFields = entryFields; self.machine = machine
         }
     }
 
     /// Writes conversations into a folder in the reader's layout: `index.json`, each `s/<id>.json`, and a newest object for a long
     /// one (its newest turns, as many as fit 300 KB, 10 to 150, as the reader's build writes them).
-    public static func write(_ conversations: [Conversation], to folder: URL, asOf: Double = 1_797_000_000) throws {
+    public static func write(_ conversations: [Conversation], to folder: URL, asOf: Double = 1_797_000_000, machines: [[String: Any]] = []) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: folder.appendingPathComponent("s"), withIntermediateDirectories: true)
         try fm.createDirectory(at: folder.appendingPathComponent("n"), withIntermediateDirectories: true)
         var entries: [[String: Any]] = []
         var sheets: [String: Any] = [:]
         for c in conversations {
+            // Another machine's conversation sits under `m/<machine>/`, its outputs too (the folder source's layout).
+            let place = c.machine.map { "m/\($0)/" } ?? ""
+            if c.machine != nil { try fm.createDirectory(at: folder.appendingPathComponent("\(place)s"), withIntermediateDirectories: true) }
             if !c.outputs.isEmpty {
-                try fm.createDirectory(at: folder.appendingPathComponent("steps"), withIntermediateDirectories: true)
-                try JSONSerialization.data(withJSONObject: ["status": "ok", "outputs": c.outputs]).write(to: folder.appendingPathComponent("steps/\(c.id).json"), options: .atomic)
+                try fm.createDirectory(at: folder.appendingPathComponent("\(place)steps"), withIntermediateDirectories: true)
+                try JSONSerialization.data(withJSONObject: ["status": "ok", "outputs": c.outputs]).write(to: folder.appendingPathComponent("\(place)steps/\(c.id).json"), options: .atomic)
             }
             let object: [String: Any] = ["id": c.id, "exchanges": c.exchanges].merging(c.objectFields) { mine, _ in mine }
             let data = try JSONSerialization.data(withJSONObject: object)
-            try data.write(to: folder.appendingPathComponent("s/\(c.id).json"), options: .atomic)
+            try data.write(to: folder.appendingPathComponent("\(place)s/\(c.id).json"), options: .atomic)
             if !c.answerSheets.isEmpty {
                 try fm.createDirectory(at: folder.appendingPathComponent("a"), withIntermediateDirectories: true)
                 let sheet = try JSONSerialization.data(withJSONObject: ["questionnaires": c.answerSheets] as [String: Any])
                 try sheet.write(to: folder.appendingPathComponent("a/\(c.id).json"), options: .atomic)
                 sheets[c.id] = ["object": "a/\(c.id).json", "stamp": stamp(sheet)] as [String: Any]
             }
-            var entry: [String: Any] = ["id": c.id, "ids": [c.id], "object": "s/\(c.id).json", "stamp": stamp(data),
+            var entry: [String: Any] = ["id": c.id, "ids": [c.id], "object": "\(place)s/\(c.id).json", "stamp": stamp(data),
                                         "turns": c.exchanges.count, "needs": c.needs, "last": (c.exchanges.last?["at"] as? Double) ?? 0]
             if !c.pane.isEmpty { entry["pane"] = c.paneLive ? c.pane as Any : ["label": c.pane, "live": false] as Any }
             for (key, value) in c.entryFields { entry[key] = value }
-            if data.count > 600_000 {
+            if let machine = c.machine { entry["machine"] = machine }
+            // The reader serves no newest object for another machine's conversation.
+            if data.count > 600_000 && c.machine == nil {
                 var tail: [[String: Any]] = []
                 var size = 0
                 for e in c.exchanges.reversed() {
@@ -256,6 +263,7 @@ public enum FakeReaderData {
         }
         var index: [String: Any] = ["as_of": asOf, "conversations": entries]
         if !sheets.isEmpty { index["sheets"] = sheets }
+        if !machines.isEmpty { index["machines"] = machines }
         try JSONSerialization.data(withJSONObject: index).write(to: folder.appendingPathComponent("index.json"), options: .atomic)
     }
 
@@ -282,9 +290,12 @@ public enum FakeReaderData {
         { Conversation(id: marksSession, pane: "Marks", exchanges: marksExchanges(id: marksSession)) },
         { navigationConversation() },  // C2
         { sheetConversation() },   // D4
+        { farConversations()[0] },  // multi-machine X1: another machine's, on a machine that answers
+        { farConversations()[1] },
+        { farConversations()[2] },  // and on one that does not
     ]
 
     public static func writeFixture(to folder: URL) throws {
-        try write(fixtureConversations.map { $0() }, to: folder)
+        try write(fixtureConversations.map { $0() }, to: folder, machines: fixtureMachines())
     }
 }

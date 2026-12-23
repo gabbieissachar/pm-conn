@@ -13,7 +13,7 @@ extension ReaderModel {
     /// A click on "Answer sheet": the sheet with the link's id, in the conversation on screen. A step's sheet, which sits over the same column, is taken
     /// away first. A link with no id opens nothing.
     func openAnswerSheet(_ action: TurnAction) {
-        guard let id = action.arg else { return }
+        guard let id = action.arg, farMachine == nil else { return }
         closeStep()
         answerSheet.open(id)
     }

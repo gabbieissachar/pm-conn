@@ -37,7 +37,8 @@ struct TurnTextBuilder {
     /// whether the blocks being drawn are the reply's, where the words of another session and of a key are links.
     var keyLinks: [String: String] = [:]
     var reply = false
-    /// Whether an absolute path in the words is a link. Not in a file shown as a document: the page links none there, and the file may be another machine's.
+    /// Whether an absolute path in the words is a link. Not in a file shown as a document (the page links none there), and not in another machine's
+    /// turn: the file may be another machine's, and the link would open the one at that path here.
     var paths = true
     /// What `add` does with what it is given: nothing for a hidden part, a quieter colour for one on show (slice C3, `TurnText+Marks.swift`).
     var gate = PartGate()
@@ -566,8 +567,11 @@ public enum TurnTextMaker {
     }
 
     /// `make`, and where each part of the turn sits in its text (the message, the reply, each of the agent's messages, each run of steps), for the search's marks.
-    static func makeParts(_ t: Turn, blocks parsed: [Block]? = nil, open: Set<String> = [], buttons: [TurnButton] = TurnButtons.all) -> (text: TurnText, spans: [PartSpan]) {
+    static func makeParts(_ t: Turn, blocks parsed: [Block]? = nil, open: Set<String> = [], buttons offered: [TurnButton] = TurnButtons.all) -> (text: TurnText, spans: [PartSpan]) {
+        // Another machine's turn is read only, whatever the caller offers: every button here acts on this machine's marks, bar and sheets.
+        let buttons = t.machine == nil ? offered : []
         var b = TurnTextBuilder(uid: t.uid, hash: t.hash)
+        b.paths = t.machine == nil
         b.out.opened = !open.isEmpty
         // A wake-up, a repeated doorbell and a change of session are not a message in a bubble: the page draws a row, a line or a divider (slice Q6, `TurnText+Q6.swift`).
         // Hiding the reply leaves the line and takes the card away, so only a message and a reply that are both gone make a turn of the one thin line.

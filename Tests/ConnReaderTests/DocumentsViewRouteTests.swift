@@ -14,7 +14,7 @@ import Foundation
             if path.hasPrefix("s/") { throw ReaderSourceError.badPath(path) }
             return try await base.object(path)
         }
-        func stepOutputs(conversation id: String) async throws -> [String: String] { try await base.stepOutputs(conversation: id) }
+        func stepOutputs(conversation id: String, machine: String?) async throws -> [String: String] { try await base.stepOutputs(conversation: id, machine: machine) }
         func read(_ request: DocumentRequest) async throws -> Data { try await base.read(request) }
         func served(_ address: FileAddress) async throws -> Data { try await base.served(address) }
     }

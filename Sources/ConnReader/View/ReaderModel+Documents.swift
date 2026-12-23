@@ -203,6 +203,7 @@ extension ReaderModel {
 
     func noteMachines(_ fresh: [MachineStatus]) {
         if machines != fresh { machines = fresh }
+        bar?.machines = fresh
     }
 
     func rebuildDocumentList() {
@@ -515,9 +516,12 @@ extension ReaderModel {
         documentController.copyText(toPasteboard: path)
     }
 
+    /// "Message about this file" is offered where the bar can take the pointer: not for another machine's conversation, which is read only.
+    public var canMessageAboutDocument: Bool { bar != nil && farMachine == nil }
+
     /// The page's "Message about this file": the message bar gets a pointer to the file, with the passage selected in it and its section.
     public func messageAboutDocument() {
-        guard let bar, let file = currentDocument?.doc else { return }
+        guard canMessageAboutDocument, let bar, let file = currentDocument?.doc else { return }
         var passage = "", section = ""
         if documentContent == .markdown {
             let selection = documentController.selectedRange

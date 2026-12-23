@@ -92,7 +92,7 @@ struct ConnReaderPhoneApp: App {
 
     func writeData(_ long: [[String: Any]]) throws {
         // The made-up conversations every launch has (`FakeReaderData.fixtureConversations`), then this app's own long one.
-        try FakeReaderData.write(FakeReaderData.fixtureConversations.map { $0() } + [.init(id: Self.foldsID, pane: "Folds", exchanges: FakeReaderData.chromeExchanges(id: Self.foldsID)), FakeReaderData.wakesConversation(), .init(id: Self.longID, pane: "Long conversation", exchanges: long)], to: folder)
+        try FakeReaderData.write(FakeReaderData.fixtureConversations.map { $0() } + [.init(id: Self.foldsID, pane: "Folds", exchanges: FakeReaderData.chromeExchanges(id: Self.foldsID)), FakeReaderData.wakesConversation(), .init(id: Self.longID, pane: "Long conversation", exchanges: long)], to: folder, machines: FakeReaderData.fixtureMachines())
     }
 
     func start() async {

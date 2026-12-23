@@ -85,19 +85,22 @@ public struct MachineLine: Equatable, Sendable {
         lines.map { $0.title.isEmpty ? $0.text : "\($0.text)\n\($0.title)" }.joined(separator: "\n")
     }
 
+    /// The page's "14:02".
+    static func clock(_ at: Double, timeZone: TimeZone) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = timeZone
+        f.dateFormat = "HH:mm"
+        return f.string(from: Date(timeIntervalSince1970: at))
+    }
+
     static func line(_ m: MachineStatus, timeZone: TimeZone) -> MachineLine {
         let name = m.label
         func make(_ state: String, _ rest: String, _ tone: Tone, _ title: String, badge: String? = nil, short: String? = nil) -> MachineLine {
             MachineLine(id: m.id, text: "\(name) · \(state)\(rest)", name: name, badgeState: badge ?? state,
                         shortState: short ?? state, tone: tone, title: title)
         }
-        func clock(_ at: Double) -> String {
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "en_US_POSIX")
-            f.timeZone = timeZone
-            f.dateFormat = "HH:mm"
-            return f.string(from: Date(timeIntervalSince1970: at))
-        }
+        func clock(_ at: Double) -> String { Self.clock(at, timeZone: timeZone) }
         let count = m.sessions == 0 ? "" : " · \(m.sessions) session\(m.sessions == 1 ? "" : "s")"
         switch m.status {
         case .up:

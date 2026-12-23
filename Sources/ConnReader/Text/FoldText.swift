@@ -64,6 +64,7 @@ enum FoldText {
         // cut at the clip's height. No paragraph of it starts the group: the line with the time does.
         func scratch(_ group: CardKind?, _ f: (inout TurnTextBuilder) -> Void) -> TurnText {
             var b = TurnTextBuilder(uid: "", hash: 0)
+            b.paths = t.machine == nil  // as the turn's own text draws them
             if let group { b.beginGroup(group); b.group?.startPending = false }
             f(&b)
             b.endGroup()

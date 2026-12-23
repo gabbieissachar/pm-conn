@@ -87,7 +87,8 @@ public struct LiveIndex: Decodable, Equatable {
         public let needs: Int
         public let last: Double
         public let newest: Newest?
-        /// The machine a far conversation lives on (the id of a `machines` entry); nil for this machine's own, and for a value that is no machine id.
+        /// The machine a far conversation lives on (the id of a `machines` entry); nil for this machine's own. An object under `m/<machine>/` says it
+        /// too, so a far text is never taken for this machine's, which would turn its actions on.
         public let machine: String?
         /// What the header's origin line says (slice Q4): the home the conversation is filed under, the folder it ran in (`where`), the Herdr
         /// session of its pane (`pane.herdr`), and whether it is a closed pane's conversation opened again (`reopened`).
@@ -95,14 +96,16 @@ public struct LiveIndex: Decodable, Equatable {
         public let folder: String?
         public let herdr: String?
         public let reopened: Bool
+        /// The agent's state in the pane record (`pane.status`): what another machine last said, for its conversations' rows.
+        public let paneStatus: String?
         /// The same `where` as `folder`, as the message bar reads it (slice Q7): "worker copy" for a worker's copy of a project, empty when it says nothing.
         public var place: String { folder ?? "" }
 
         enum CodingKeys: String, CodingKey { case id, ids, object, stamp, pane, turns, needs, last, newest, machine, home, folder = "where", reopened }
-        public init(id: String, ids: [String] = [], object: String, stamp: String, pane: String? = nil, paneLive: Bool = true, turns: Int = 0, needs: Int = 0, last: Double = 0, newest: Newest? = nil, machine: String? = nil, home: String? = nil, folder: String? = nil, herdr: String? = nil, reopened: Bool = false) {
+        public init(id: String, ids: [String] = [], object: String, stamp: String, pane: String? = nil, paneLive: Bool = true, turns: Int = 0, needs: Int = 0, last: Double = 0, newest: Newest? = nil, machine: String? = nil, home: String? = nil, folder: String? = nil, herdr: String? = nil, reopened: Bool = false, paneStatus: String? = nil) {
             self.machine = machine.flatMap { ObjectPath.validMachine($0) ? $0 : nil }
             self.id = id; self.ids = ids; self.object = object; self.stamp = stamp; self.pane = pane; self.paneLive = paneLive; self.turns = turns; self.needs = needs; self.last = last; self.newest = newest
-            self.home = home; self.folder = folder; self.herdr = herdr; self.reopened = reopened
+            self.home = home; self.folder = folder; self.herdr = herdr; self.reopened = reopened; self.paneStatus = paneStatus
         }
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -111,11 +114,12 @@ public struct LiveIndex: Decodable, Equatable {
             object = try c.decode(String.self, forKey: .object)
             stamp = (try? c.decode(LooseString.self, forKey: .stamp).value) ?? ""
             // The pane's label: a string, or the reader's label record ({ "label": ..., "live": ... }).
-            var session: String?
+            var session: String?, state: String?
             if let p = try? c.decode(String.self, forKey: .pane) { pane = p; paneLive = true }
-            else if let o = try? c.decode(PaneRecord.self, forKey: .pane) { pane = o.label?.value ?? o.name?.value ?? o.title?.value; paneLive = o.live?.value ?? true; session = o.herdr?.value }
+            else if let o = try? c.decode(PaneRecord.self, forKey: .pane) { pane = o.label?.value ?? o.name?.value ?? o.title?.value; paneLive = o.live?.value ?? true; session = o.herdr?.value; state = o.status?.value }
             else { pane = nil; paneLive = true }
             herdr = session
+            paneStatus = state
             home = (try? c.decode(LooseString.self, forKey: .home))?.value
             folder = (try? c.decode(LooseString.self, forKey: .folder))?.value
             reopened = (try? c.decode(LooseBool.self, forKey: .reopened))?.value ?? false
@@ -123,7 +127,12 @@ public struct LiveIndex: Decodable, Equatable {
             needs = (try? c.decode(Int.self, forKey: .needs)) ?? 0
             last = (try? c.decode(Double.self, forKey: .last)) ?? 0
             newest = try? c.decode(Newest.self, forKey: .newest)
-            machine = (try? c.decode(String.self, forKey: .machine)).flatMap { ObjectPath.validMachine($0) ? $0 : nil }
+            let said = (try? c.decode(String.self, forKey: .machine)).flatMap { ObjectPath.validMachine($0) ? $0 : nil }
+            let under = ObjectPath.machine(of: object)
+            // A machine's folder that names no machine, or two names for one conversation: the entry is left out, never taken for this machine's.
+            if under == nil, object.hasPrefix("m/") { throw DecodingError.dataCorruptedError(forKey: .object, in: c, debugDescription: "a machine's folder that names no machine") }
+            if let said, let under, said != under { throw DecodingError.dataCorruptedError(forKey: .machine, in: c, debugDescription: "the object is another machine's") }
+            machine = under ?? said
         }
 
         /// What the build cache and the kept folds are filed under. A far conversation is filed under its machine too: the cache outlives an
@@ -133,7 +142,7 @@ public struct LiveIndex: Decodable, Equatable {
         public var cacheKeys: [String] { [cacheKey] + ids.filter { $0 != id }.map(filed) }
         private func filed(_ id: String) -> String { machine.map { "\($0):\(id)" } ?? id }
 
-        struct PaneRecord: Decodable { let label: LooseString?; let name: LooseString?; let title: LooseString?; let live: LooseBool?; let herdr: LooseString? }
+        struct PaneRecord: Decodable { let label: LooseString?; let name: LooseString?; let title: LooseString?; let live: LooseBool?; let herdr: LooseString?; let status: LooseString? }
 
         /// Whether a session id (or its first 8 characters, as the reader's addresses allow) names this conversation.
         public func matches(session s: String) -> Bool {
@@ -327,6 +336,9 @@ public struct Turn: Equatable, Sendable {
     /// built from them, so neither is in the hash.
     public var delivered: [String] = []
     public var isRepeat = false
+    /// The linked machine the turn's conversation lives on, nil for this machine's own. A turn with one is read only: its text draws no button
+    /// and no file link, since each would act on this machine. Set where a listed conversation is read (`ReaderSource.conversation(of:)`).
+    public var machine: String?
 
     /// The reply asks you something that is still open (the page's rule, `asks.js`: a needs-you verdict whose ask state is open or not given).
     public var needsYou: Bool { verdict == "needs-you" && (askState.isEmpty || askState == "open") }
@@ -374,6 +386,8 @@ public struct Turn: Equatable, Sendable {
         mix("k"); for k in keyLinks.keys.sorted() { mix(k); mix(keyLinks[k] ?? "") }
         mix("t"); for t in tags { mix(t.id); mix(t.title); mix(t.reasons.joined(separator: "+")) }
         mix(tagRow); mix(mark)
+        // Only a far turn mixes it: a local turn's hash is what it was, so no cached turn of this machine is built again.
+        if let machine { mix("m"); mix(machine) }
         func mixDocs(_ docs: [DocumentRef]) { mix("d"); for d in docs { mix(d.id); mix(d.name); mix(d.kind); mix(d.dir); mix(d.path); mix(d.mention) } }
         mixDocs(documents); mixDocs(inputDocuments)
         mix(version)
@@ -396,6 +410,8 @@ public struct LiveConversation: Equatable, Sendable {
     public let leader: Leader?
     /// The program that ran the conversation when it is not Claude (`copilot`). The object names it; the index does not.
     public let agent: String?
+    /// The copy the reader's node kept from before, given because it could not ask the machine: it may be behind.
+    public var isKeptCopy = false
 
     public init(id: String, turns: [Turn], from: Int = 0, total: Int? = nil, documents: [String: DocumentRef] = [:], leader: Leader? = nil, agent: String? = nil) {
         self.id = id; self.turns = turns; self.from = from; self.total = total ?? turns.count; self.documents = documents; self.leader = leader; self.agent = agent
@@ -512,8 +528,9 @@ public struct LiveConversation: Equatable, Sendable {
 
     public enum DecodeError: Error, Equatable { case notAnObject }
 
-    /// Decodes an object. A turn that does not decode is left out; a file that is not a conversation object throws.
-    public static func decode(_ data: Data) throws -> LiveConversation {
+    /// Decodes an object. A turn that does not decode is left out; a file that is not a conversation object throws. `machine` is the linked
+    /// machine the conversation lives on, from its list entry: the object does not say.
+    public static func decode(_ data: Data, machine: String? = nil) throws -> LiveConversation {
         let o: Object
         do { o = try JSONDecoder().decode(Object.self, from: data) } catch { throw DecodeError.notAnObject }
         guard let raw = o.exchanges else { throw DecodeError.notAnObject }
@@ -559,6 +576,7 @@ public struct LiveConversation: Equatable, Sendable {
                               documents: (e.documents?.value ?? []).compactMap { docs[$0.value] }, inputDocuments: (e.input_documents?.value ?? []).compactMap { docs[$0.value] })
             turn.delivered = (e.delivered?.value ?? []).map(\.value)
             turn.isRepeat = e.`repeat`?.value ?? false
+            turn.machine = machine
             turns.append(turn)
         }
         return LiveConversation(id: o.id?.value ?? "", turns: turns, from: from, total: max(o.total ?? (from + turns.count), from + turns.count), documents: docs, leader: leader, agent: o.agent?.value?.value)

@@ -290,12 +290,32 @@ struct MessageBar: View {
     }
 }
 
-/// The reader's bottom slot: the bar when the model has one.
+/// The reader's bottom slot: the bar when the model has one. Another machine's conversation has one line in its place, which says why.
 public struct MessageBarSlot: View {
     @ObservedObject var model: ReaderModel
     public init(model: ReaderModel) { self.model = model }
     public var body: some View {
-        if let bar = model.bar { MessageBar(bar: bar).id(ObjectIdentifier(bar)) }
+        if let bar = model.bar {
+            if let machine = model.farMachine { ReadOnlyLine(words: FarRules.barLine(machine, in: model.machines)) }
+            else { MessageBar(bar: bar).id(ObjectIdentifier(bar)) }
+        }
+    }
+}
+
+/// The bar's place for a conversation that is read only, in the bar's own surface: the rule above it, the paper, the reading column.
+struct ReadOnlyLine: View {
+    let words: String
+    var body: some View {
+        Text(words)
+            .font(.system(size: BarStyle.small)).foregroundStyle(BarStyle.color(BarStyle.muted))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .frame(maxWidth: BarStyle.column)
+            .frame(maxWidth: .infinity)
+            .background(BarStyle.color(BarStyle.paper))
+            .overlay(alignment: .top) { Rectangle().fill(BarStyle.color(BarStyle.line)).frame(height: 1) }
+            .accessibilityIdentifier("native-reader-bar-read-only")
     }
 }
 

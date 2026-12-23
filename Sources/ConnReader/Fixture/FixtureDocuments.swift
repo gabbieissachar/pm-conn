@@ -156,7 +156,7 @@ public struct FixtureDocumentSource: ReaderSource, ReaderDocumentSource {
 
     public func index() async throws -> LiveIndex { try await base.index() }
     public func object(_ path: String) async throws -> Data { try await base.object(path) }
-    public func stepOutputs(conversation id: String) async throws -> [String: String] { try await base.stepOutputs(conversation: id) }
+    public func stepOutputs(conversation id: String, machine: String?) async throws -> [String: String] { try await base.stepOutputs(conversation: id, machine: machine) }
     public func read(_ request: DocumentRequest) async throws -> Data {
         guard !request.writes else { throw ReaderSourceError.badPath(request.route) }
         return documents.reply(to: request)

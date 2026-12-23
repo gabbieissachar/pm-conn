@@ -21,7 +21,7 @@ actor CountingReaderSource: ReaderSource {
         return try await inner.index()
     }
     func object(_ path: String) async throws -> Data { try await inner.object(path) }
-    func stepOutputs(conversation id: String) async throws -> [String: String] { try await inner.stepOutputs(conversation: id) }
+    func stepOutputs(conversation id: String, machine: String?) async throws -> [String: String] { try await inner.stepOutputs(conversation: id, machine: machine) }
     func reads() -> (Int, Int) { (indexReads, indexBytes) }
 }
 

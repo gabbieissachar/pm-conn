@@ -69,6 +69,15 @@ public final class ReaderConnection: Sendable {
     /// refusal (the default: every 403 is); a POST passes a stricter test so a handler's own 403 is never sent again.
     func exchange(limit: Int? = nil, isGuardRefusal: (Data) -> Bool = { _ in true },
                   _ make: (ReaderToken) throws -> URLRequest) async throws -> (data: Data, status: Int) {
+        let answer = try await exchangeNoting(limit: limit, isGuardRefusal: isGuardRefusal, make)
+        return (answer.data, answer.status)
+    }
+
+    /// An answer, and whether it is the copy the reader's node kept from before, given because it could not ask the machine (`X-Peer-Cached`).
+    typealias Answer = (data: Data, status: Int, keptCopy: Bool)
+
+    private func exchangeNoting(limit: Int? = nil, isGuardRefusal: (Data) -> Bool = { _ in true },
+                                _ make: (ReaderToken) throws -> URLRequest) async throws -> Answer {
         guard isLoopback else { throw ReaderSourceError.notLoopback }
         let fetch: TokenKeeper.Fetch = { try await self.fetchToken() }
         let token = try await keeper.current(fetch: fetch)
@@ -79,11 +88,15 @@ public final class ReaderConnection: Sendable {
         return try await perform(try make(fresh), limit: limit)
     }
 
-    private func perform(_ req: URLRequest, limit: Int?) async throws -> (data: Data, status: Int) {
+    private func perform(_ req: URLRequest, limit: Int?) async throws -> Answer {
+        func answer(_ data: Data, _ resp: URLResponse) -> Answer {
+            let http = resp as? HTTPURLResponse
+            return (data, http?.statusCode ?? 0, http?.value(forHTTPHeaderField: "X-Peer-Cached") != nil)
+        }
         do {
             guard let limit else {
                 let (data, resp) = try await transport.session.data(for: req)
-                return (data, (resp as? HTTPURLResponse)?.statusCode ?? 0)
+                return answer(data, resp)
             }
             let (bytes, resp) = try await transport.session.bytes(for: req)
             var data = Data()
@@ -91,7 +104,7 @@ public final class ReaderConnection: Sendable {
                 data.append(b)
                 if data.count >= limit { break }
             }
-            return (data, (resp as? HTTPURLResponse)?.statusCode ?? 0)
+            return answer(data, resp)
         } catch { throw RequestFailure(underlying: error) }
     }
 
@@ -104,12 +117,15 @@ public final class ReaderConnection: Sendable {
     }
 
     /// A GET of an address under the server with the token and the one renewal. A status other than 200 is `ReaderSourceError.status`.
-    func get(_ url: URL) async throws -> Data {
-        let r: (data: Data, status: Int)
-        do { r = try await exchange { Self.authorised(url, method: "GET", token: $0) } }
+    func get(_ url: URL) async throws -> Data { try await getNoting(url).data }
+
+    /// A GET as `get`, which also says whether the answer is a copy kept from before.
+    func getNoting(_ url: URL) async throws -> (data: Data, keptCopy: Bool) {
+        let r: Answer
+        do { r = try await exchangeNoting { Self.authorised(url, method: "GET", token: $0) } }
         catch let f as RequestFailure { throw f.underlying }
         if r.status != 200 { throw ReaderSourceError.status(r.status) }
-        return r.data
+        return (r.data, r.keptCopy)
     }
 
     func get(_ rel: String) async throws -> Data { try await get(try absolute(rel)) }

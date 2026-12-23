@@ -22,5 +22,6 @@ extension PhoneCheck {
         ("cards", PhoneCheck.cardsSteps),   // Q3
         ("wakes", PhoneCheck.wakesSteps),   // Q6
         ("search", PhoneCheck.searchSteps),   // Q5 part B
+        ("machines", PhoneCheck.machinesSteps),   // multi-machine X1
     ]
 }

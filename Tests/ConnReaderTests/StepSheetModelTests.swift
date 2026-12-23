@@ -20,11 +20,11 @@ import Foundation
         var asks: Int { lock.withLock { _asks } }
         func index() async throws -> LiveIndex { try await inner.index() }
         func object(_ path: String) async throws -> Data { try await inner.object(path) }
-        func stepOutputs(conversation id: String) async throws -> [String: String] {
+        func stepOutputs(conversation id: String, machine: String?) async throws -> [String: String] {
             let fail: Bool = lock.withLock { _asks += 1; if _failFirst > 0 { _failFirst -= 1; return true }; return false }
             if fail { throw ReaderSourceError.status(500) }
             try? await Task.sleep(nanoseconds: 30_000_000)
-            return try await inner.stepOutputs(conversation: id)
+            return try await inner.stepOutputs(conversation: id, machine: machine)
         }
     }
 

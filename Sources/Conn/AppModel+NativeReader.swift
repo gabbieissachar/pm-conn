@@ -14,6 +14,8 @@ extension AppModel {
         nativeReader.onOpenFile = { [weak self] path in self?.openReaderFile(path) }
         // C2: the header's picker names the state of the agent that runs a conversation (Herdr's word), and its starred group follows the Reader column's chips.
         nativeReader.statusText = { [weak self] entry in self?.pickerStatus(for: entry) }
+        // The window's title bar says each linked machine (`LinkedMachinesLine`), so the header does not say it again under the picker.
+        nativeReader.showsMachineLines = false
         stars.$order.sink { [weak self] in self?.nativeReader.setStarred($0) }.store(in: &cancellables)
         // C3: a fixture launch keeps its marks in memory (seeded on the made-up marks conversation), so a check never calls a route of the real reader.
         if config.fixture { nativeReader.marks.backend = FakeReaderData.marksSeeded() }
@@ -214,7 +216,7 @@ extension AppModel {
         }
         func index() async throws -> LiveIndex { try await ready().index() }
         func object(_ path: String) async throws -> Data { try await ready().object(path) }
-        func stepOutputs(conversation id: String) async throws -> [String: String] { try await ready().stepOutputs(conversation: id) }
+        func stepOutputs(conversation id: String, machine: String?) async throws -> [String: String] { try await ready().stepOutputs(conversation: id, machine: machine) }
     }
 
     /// Starts keeping the build cache warm (the owner's answer K4: the sidebar's agents and the starred conversations, at most 20,

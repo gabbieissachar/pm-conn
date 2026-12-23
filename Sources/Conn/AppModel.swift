@@ -388,6 +388,7 @@ final class AppModel: ObservableObject {
         watch.makeNativeModel = { [unowned self] in
             let m = ReaderModel(source: self.nativeReader.source, cacheDir: self.nativeReader.cacheDir, withMarks: false)
             m.onOpenFile = { [weak self] path in self?.openReaderFile(path) }
+            m.showsMachineLines = false  // the title bar says them
             // The header (slice Q4): one chevron choice for every reader, and the same web pages behind the tabs. A column has no Follow.
             m.headerChoice = self.nativeReader.headerChoice
             // The Documents view (slice Q10): one set of choices for every reader, and the same door for a page or a picture.
