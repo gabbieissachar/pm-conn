@@ -424,7 +424,7 @@ test('Stop is never blocked: one failing home does not stop the next, and an unu
 test('Stop takes the folder lock once for all homes and waits for it once (R7-2)', async () => {
   const tree = tempTree();
   try {
-    const env = setup(tree, ['one', 'two', 'three'], { lockWaitMs: 250 });
+    const env = setup(tree, ['one', 'two', 'three'], { lockWaitMs: 1500 });
     fs.mkdirSync(env.dir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(path.join(env.dir, 'op.lock'));
     fs.writeFileSync(path.join(env.dir, 'op.lock', 'holder'), JSON.stringify({ pid: process.pid, identity_sha256: idHash(IDENTITY), nonce: 'busy' }));
@@ -432,7 +432,7 @@ test('Stop takes the folder lock once for all homes and waits for it once (R7-2)
     const result = await env.switches.stop();
     const took = Date.now() - started;
     assert.deepEqual(result.homes.map((item) => item.result), ['created', 'created', 'created']);
-    assert.ok(took < 650, `three homes waited about one lock wait, not three (took ${took} ms)`);
+    assert.ok(took < 3000, `three homes waited about one lock wait, not two or three (took ${took} ms)`);   // one wait is 1.5 s, two are 3 s: a slow machine has 1.5 s for its own work
     assert.equal(fs.existsSync(env.ledgerPath), false, 'no record while the lock is held by someone else');
   } finally { tree.cleanup(); }
 });

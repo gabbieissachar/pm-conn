@@ -393,6 +393,7 @@ test('tier 1 actions still need every cross-site protection', async () => {
       { action: 'save-manual-identity', params: manual() },
       { action: 'seal-bundle', params: { sessions: ['project-a'], confirm: 'seal:project-a' } },
       { action: 'focus-tab', params: { session: 'project-a', pane_id: 'w1:p1', id: '11111111' } },
+      { action: 'account-switch-run', params: { plan: 'p' + '0'.repeat(24), to: 'personal', sessions: ['project-a|wX:p2|aaaaaaa2'] } },
       { action: 'rollover-arm', params: { home: fixtureId, kind: 'crew', ids: ['x'], confirm: `rollover-arm:${fixtureId}:crew:x` } },
       { action: 'rollover-stop', params: {} },
       { action: 'rollover-primary-prepare', params: { home: fixtureId } },

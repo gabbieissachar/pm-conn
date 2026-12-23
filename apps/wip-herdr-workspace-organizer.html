@@ -353,6 +353,12 @@ created: 2026-09-10
     .btn-row button.danger { color: #a9273b; background: #ffe6ea; }
     .btn-row button.danger:hover { background: #ffd7dd; }
     .btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 0; }
+    .switch-rows { margin: 8px 0 0; padding: 0; list-style: none; }
+    .switch-rows li { padding: 7px 0; border-top: 1px solid rgba(23, 32, 55, .1); overflow-wrap: anywhere; }
+    .switch-rows li > .status { margin-left: 8px; }
+    .switch-rows .small-btn { margin-top: 8px; }
+    .switch-subhead { margin-top: 12px; font-weight: 600; }
+    .switch-panel p { margin: 10px 0 0; }
     .cleanup-all { margin-bottom: 26px; }
     .cleanup-totals { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; margin: 14px 0 6px; color: var(--navy); font-size: 13px; }
     .cleanup-totals strong { font-size: 15px; letter-spacing: -.02em; }
@@ -475,7 +481,7 @@ created: 2026-09-10
     // only this machine and nothing below changes anything. ----
     const machines = { list: null, self: null, problems: [], current: '', error: '', writing: 0, selfTool: '' };
     // The actions that change something on a machine. While one is on its way the page stays on that machine: its answer is the only word the owner gets of what was done.
-    const WRITE_ACTION = /^(?:verify-apply|save-manual-identity|seal-bundle|rollover-arm|rollover-stop|rollover-undo|rollover-primary-arm)$/;
+    const WRITE_ACTION = /^(?:verify-apply|save-manual-identity|seal-bundle|rollover-arm|rollover-stop|rollover-undo|rollover-primary-arm|account-switch-run)$/;
     const machineById = id => (machines.list || []).find(item => item.id === id) || null;
     // The machine the page is showing when it is not this one, else null.
     const remote = () => (machines.current ? machineById(machines.current) : null);
@@ -2305,7 +2311,7 @@ created: 2026-09-10
     };
     // ---- Context view: how full each agent session's context window is ----
     // Read-only. Restarting a session stays manual; this only says which tab is due.
-    const context = { loading: false, refocus: false, data: null, error: '', at: null, leader: null, leaderError: '', picked: new Map(), handoffBusy: false, restartBusy: false, accounts: null, accountsError: '', switchTo: '', switchBusy: false, switchResult: null, switchMax: 16, dismissed: readDismissedClears(), sort: { key: null, dir: 'desc' }, compact: readContextCompact() };
+    const context = { loading: false, refocus: false, data: null, error: '', at: null, leader: null, leaderError: '', picked: new Map(), handoffBusy: false, restartBusy: false, accounts: null, accountsError: '', switchTo: '', switchBusy: false, switchResult: null, switchMax: 16, switchPreview: null, switchPreviewBusy: false, switchStarting: false, switchAwaiting: false, switchError: '', switchJob: null, switchJobError: '', dismissed: readDismissedClears(), sort: { key: null, dir: 'desc' }, compact: readContextCompact() };
     // Claude plan usage rail: read through `plan-usage`, independent of the session table so a slow or failed read of
     // one never blanks the other. The tick on a bar marks where an even burn would be by now. `checkedAt` is when the last
     // read finished (it worked or it failed), as an ISO time; every row's stamp is drawn from it and from the row's own answer.
@@ -2479,10 +2485,13 @@ created: 2026-09-10
     const restartNote = (plan, ticked) => plan.excluded.length ? `Not included: ${plan.excluded.map(item => `${item.name} (${item.reason})`).join(', ')}.` : ticked ? '' : 'Ordinary idle sessions only.';
     // Switch a session to another account (claude-account-switch.py copies the session's log and its subagents folder into the other account's config folder).
     // Only an ordinary session with a live pane is offered: a firstmate session was started with FM_HOME, which only the command line can carry (--fm-home).
-    // The server checks every reference again from the live panes, asks the tool's own read-only preview about each session and answers with the lines to
-    // copy and what it found; the page builds no command and sends nothing into a pane.
+    // For the copy button the server checks every reference again from the live panes, asks the tool's own read-only preview about each session and answers
+    // with the lines to copy and what it found; the page builds no command. Switch now, which does the whole switch, is further down.
     const ACCOUNT_STALE = 'The organizer server is older than this page and does not know the account switch yet. Restart the organizer server (bash setup/organizer-serve.sh --restart) and refresh.';
     const ACCOUNT_THIS_MACHINE_ONLY = 'Account switching works on this machine only. Choose this machine in the bar at the top to switch a session to another Claude account.';
+    const switchKey = row => `${row.herdr_session}|${row.pane_id}|${row.id}`;
+    // A switch names a session by its space / tab, never by its pane address.
+    const switchSessionName = row => [row.space_label, row.tab_label].filter(Boolean).join(' / ') || (row.map && row.map !== row.pane_id ? row.map : `session ${row.id}`);
     // A pane that had /clear typed into it and that Herdr still reports under the session it had before names the old conversation, whether or not the mark was dismissed here.
     const switchReason = row => {
       if (row.leader || row.kind !== 'session') return 'a firstmate session: use the command line with --fm-home';
@@ -2497,19 +2506,19 @@ created: 2026-09-10
         const key = pickKeyOf(row);
         if (!key || !picked.get(key)) continue;
         const reason = switchReason(row);
-        if (reason) excluded.push({ name: row.leader ? row.leader.label : sessionName(row), reason });
+        if (reason) excluded.push({ name: row.leader ? row.leader.label : switchSessionName(row), reason, ref: row.pane_id && row.id ? switchKey(row) : '' });
         else refs.push(key);
       }
       return { refs, excluded };
     };
     const sizeText = bytes => (bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : bytes >= 1e3 ? `${Math.round(bytes / 1e3)} KB` : `${bytes} bytes`);
-    // The terminal-only command that does the whole chain for one pane. The page types nothing: it shows the line to copy.
+    // The terminal-only command that does the whole chain for one pane, shown as a line to copy.
     const SWITCH_CHAIN = 'Or do it all in one gated step (a handoff on the old account, then a fresh session on the new one; the session is copied only when the old account cannot answer). Run it in your terminal: it only previews until you add the confirm text it prints.';
     const SWITCH_REMINDER = 'Stop the old agent before you run the copied command: a copy of a log that is still being written is only the start of it.';
     // A session is named as the table names it, for a ready row and for a skipped one (the server says which pane each skipped one was).
     const switchName = (item, rows) => {
       const row = rows.find(candidate => pickKeyOf(candidate) === `${item.herdr_session}|${item.pane_id}|${item.id}`);
-      return row ? sessionName(row) : item.label || item.pane_id;
+      return row ? switchSessionName(row) : item.label && item.label !== item.pane_id ? item.label : `session ${item.id}`;
     };
     const switchLines = (result, rows) => [
       ...result.ready.map(item => `${switchName(item, rows)}: ${item.state === 'up_to_date' ? `already up to date in ${item.to}` : `${item.from} to ${item.to}, ${plural(item.files, 'file')}, ${sizeText(item.bytes)}`}`),
@@ -2526,8 +2535,78 @@ created: 2026-09-10
       const ready = context.switchResult && Array.isArray(context.switchResult.ready) ? context.switchResult.ready : [];
       const chain = ready.filter(item => typeof item.next_step === 'string' && item.next_step);
       if (lines.length) return lines.map(escapeHtml).join('<br>') + (chain.length ? `<br>${escapeHtml(SWITCH_CHAIN)}${chain.map(item => `<br>${escapeHtml(`${switchName(item, rows)}:`)} <code class="switch-chain">${escapeHtml(item.next_step)}</code>`).join('')}` : '');
-      return ticked ? 'Stop the old agent before you run the copied command. The command copies the session\'s files; this page copies nothing itself.' : 'Tick sessions, choose an account, then copy the command to run in your terminal.';
+      return ticked ? 'Switch now does the whole switch after you confirm it. To copy by hand instead, stop the old agent before you run the copied command.' : 'Tick sessions and choose an account, then switch them now or copy the command to run in your terminal.';
     };
+    // Switch now (the server's DESIGN.md, "Switching accounts from the page"). The server asks the tool for a preview, the page shows it and asks,
+    // and only that preview's plan can be started. The run is its own process on the server's machine; the page only reads how far it is.
+    const SWITCH_STATES = { waiting: ['waiting', ''], switching: ['switching', 'working'], switched: ['switched', 'idle'], needs_you: ['needs you', 'needs-registration'], interrupted: ['interrupted', 'needs-registration'], stopped: ['stopped', 'needs-registration'], not_started: ['not started', ''], skipped: ['skipped', ''] };
+    const SWITCH_POLL_MS = 3000;
+    const SWITCH_DISMISS_KEY = 'herdr-switch-dismissed';
+    const switchRunning = () => context.switchStarting || context.switchJob?.state === 'running';
+    const switchSentence = text => { const value = String(text || ''); return `${value.charAt(0).toUpperCase()}${value.slice(1)}${/[.!?…]$/.test(value) || !value ? '' : '.'}`; };
+    const switchBadge = name => { const [word, tone] = SWITCH_STATES[name] || [name, '']; return `<span class="status ${tone}">${escapeHtml(word)}</span>`; };
+    // One session of a list: its name, a badge and lines of text (already escaped).
+    const switchItem = (name, badge, lines) => `<li><b>${escapeHtml(name)}</b>${badge}${lines.map(line => `<div>${line}</div>`).join('')}</li>`;
+    const switchList = items => `<ul class="switch-rows">${items.join('')}</ul>`;
+    const switchConfirm = excluded => {
+      const preview = context.switchPreview;
+      const to = escapeHtml(preview.to);
+      const going = preview.rows.filter(row => row.action === 'switch');
+      // The server names and explains every ticked session it was asked about; the page adds only the ones it could not ask about.
+      const asked = new Set(preview.rows.map(switchKey));
+      const skipped = [...preview.rows.filter(row => row.action !== 'switch').map(row => ({ name: row.label, why: row.why, fix: row.fix })), ...excluded.filter(item => !asked.has(item.ref)).map(item => ({ name: item.name, why: item.reason, fix: '' }))];
+      // Two ways (the server says which): a handoff and a fresh Claude, or a copy when the old account cannot answer.
+      const wayLines = row => {
+        const names = list => escapeHtml((list || []).join(', '));
+        const from = escapeHtml(row.from || 'its account');
+        const options = [
+          ...(row.options_unreadable ? ['Its launch options could not be read, so Claude is started with none.'] : row.options?.length ? [`Launch options carried over: ${names(row.options)}.`] : []),
+          ...(row.options_left_out?.length ? [`Launch options not carried over: ${names(row.options_left_out)}.`] : []),
+        ];
+        if (row.way === 'copy') return [`${from} to ${to}: the session is copied (${plural(row.files, 'file')}, ${sizeText(row.bytes)}), resumed there, then handed off and cleared there, because the old account cannot answer.`, ...options];
+        return [
+          `${from} to ${to}: a handoff, then a fresh Claude.`,
+          ...options,
+          ...(row.copy_problem ? [`If ${from} cannot answer, this session cannot be copied, so it is left running: ${escapeHtml(row.copy_problem)}`] : []),
+        ];
+      };
+      const goingList = switchList(going.map(row => switchItem(row.label, '', [
+        ...wayLines(row),
+        ...(row.limit_menu ? ['Its usage-limit menu is open: Esc closes it first.'] : []),
+        ...(row.draft ? ['The draft in its input box is carried over, not sent.'] : []),
+        ...(row.fm_home_set ? ['It runs with a firstmate home. If it is a firstmate session, do not switch it here.'] : []),
+        ...(row.fm_home_unreadable ? ['Its FM_HOME could not be read from its process. If it is a firstmate session, do not switch it here.'] : []),
+      ])));
+      const skippedList = skipped.length ? `<div class="switch-subhead">Not switched</div>${switchList(skipped.map(row => switchItem(row.name, switchBadge('skipped'), [[row.why, row.fix].filter(Boolean).map(text => escapeHtml(switchSentence(text))).join(' ')])))}` : '';
+      if (!going.length) return `<div class="confirm-box warn switch-panel" id="switch-confirm"><strong>No ticked session can be switched to ${to}. Nothing was typed.</strong>${skippedList}<div class="btn-row"><button type="button" id="switch-cancel">Close</button></div></div>`;
+      const them = going.length === 1 ? 'this session' : 'these sessions';
+      const kit = preview.kit_adds?.length ? `<p>It also adds ${escapeHtml(preview.kit_adds.join(' and '))} to the account ${to}. To undo that later, run this in your terminal.</p><div class="command-box">${escapeHtml(preview.kit_undo)}</div>` : '';
+      return `<div class="confirm-box warn switch-panel" id="switch-confirm"><strong>Switch ${plural(going.length, 'session')} to ${to}?</strong>${goingList}${skippedList}<p>For each one the old agent stops and its background tasks die. Normally a handoff is written on its old account first, and a fresh Claude on ${to} reads it. If the old account cannot answer, the whole session is copied to ${to}, resumed there, then handed off and cleared there. This takes several minutes per session. Leave ${them === 'this session' ? 'its pane' : 'their panes'} alone until it is done: a pane that has Herdr's focus is refused.</p><p><b>The conversation history of ${them} is shared with the account ${to}:</b> the handoff is written from it, and a session that has to be copied takes all of it.</p>${kit}<div class="btn-row"><button type="button" class="primary-btn" id="switch-go" ${switchRunning() ? 'disabled' : ''}>${context.switchStarting ? 'Starting…' : `Switch ${plural(going.length, 'session')} to ${to}`}</button><button type="button" id="switch-cancel">Cancel</button></div></div>`;
+    };
+    const switchProgress = () => {
+      const job = context.switchJob;
+      const running = job.state === 'running';
+      // Every session the person confirmed is counted, also one the run then skipped.
+      const tried = job.sessions.filter(row => row.confirmed);
+      const done = tried.filter(row => row.state === 'switched').length;
+      const title = running ? `Switching ${plural(tried.length, 'session')} to ${job.to}: ${done} done` : `${job.state === 'stopped' ? 'The switch stopped. ' : ''}${done} of ${plural(tried.length, 'session')} switched to ${job.to}`;
+      const items = job.sessions.map((row, index) => {
+        const failed = !['waiting', 'switching', 'switched', 'skipped'].includes(row.state);
+        const lines = [];
+        if (row.state === 'switching' && row.step) lines.push(escapeHtml(switchSentence(row.step)));
+        if (failed && row.step) lines.push(`Stopped at: ${escapeHtml(row.step)}.`);
+        if (row.why) lines.push([row.why, row.fix].filter(Boolean).map(text => escapeHtml(switchSentence(text))).join(' '));
+        if (row.typed.length) { if (row.state !== 'switched') lines.push(`Typed into the pane so far: ${escapeHtml(row.typed.join(', '))}.`); }
+        else if ((failed && row.state !== 'not_started') || (row.confirmed && row.state === 'skipped')) lines.push('Nothing was typed into the pane.');
+        row.resume.forEach((step, number) => lines.push(`${escapeHtml(step.say)}${step.copy ? `<div class="command-box">${escapeHtml(step.copy)}</div><button type="button" class="small-btn" data-switch-resume="${index}:${number}">${step.where === 'file' ? 'Copy path' : step.where === 'claude' ? 'Copy message' : 'Copy command'}</button>` : ''}`));
+        return switchItem(row.label, switchBadge(row.state), lines);
+      });
+      const failures = job.sessions.some(row => row.earlier) || tried.some(row => !['waiting', 'switching', 'switched'].includes(row.state) || row.draft_left);
+      const added = job.kit_added?.length ? `<p>Added to the account ${escapeHtml(job.to)}: ${escapeHtml(job.kit_added.join(', '))}.</p>` : '';
+      const foot = running ? '<p>Leave these panes alone until it is done. The run goes on if you close this page or restart the organizer server.</p>' : `${added}<div class="btn-row"><button type="button" id="switch-dismiss">Dismiss</button></div>`;
+      return `<div class="${running ? 'confirm-box' : failures || !tried.length ? 'confirm-box warn' : 'result-box'} switch-panel" id="switch-job"><strong>${escapeHtml(title)}</strong>${switchList(items)}${foot}</div>`;
+    };
+    const switchPanel = excluded => `${[context.switchError, context.switchJobError].filter(Boolean).map(text => `<div class="scope-note error" style="margin-top:12px">${escapeHtml(text)}</div>`).join('')}${context.switchPreview ? switchConfirm(excluded) : context.switchJob ? `<div id="switch-job-box">${switchProgress()}</div>` : ''}`;
     const percentLevel = (percent, thresholds) => percent >= thresholds.high ? 'bad' : percent >= thresholds.warn ? 'warn' : 'good';
     const contextLevel = (row, thresholds) => row.percent === null ? '' : percentLevel(row.percent, thresholds);
     const contextPercent = (row, level) => row.percent === null ? '<span class="pill">no percent yet</span>' : `<span class="pill ${level}">${row.estimated ? '~' : ''}${row.percent}%</span>`;
@@ -2611,9 +2690,10 @@ created: 2026-09-10
         const switching = switchPlan(rows, context.picked);
         const accountsReady = Array.isArray(context.accounts) && context.accounts.length > 0 && !context.accountsError;
         const accountOptions = (context.accounts || []).map(item => `<option value="${escapeHtml(item.name)}" ${item.name === context.switchTo ? 'selected' : ''}>${escapeHtml(item.name)} (${escapeHtml(item.kind)})</option>`).join('');
-        const switchBar = rows.length ? `<div class="panel-actions switch-bar" style="margin-top:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap"><label class="switch-account"><span>Switch to account</span><select id="switch-to" class="select" aria-label="Account to switch the ticked sessions to" ${accountsReady ? '' : 'disabled'}><option value="">Choose account</option>${accountOptions}</select></label><button type="button" id="switch-copy" ${accountsReady && context.switchTo && switching.refs.length && !switchTooMany(switching) && !context.switchBusy ? '' : 'disabled'} title="Copies one command per ticked session to run in your terminal. It copies the session's log and its subagents folder into the chosen account's config folder and prints how to resume it there. This page first asks the tool for a read-only preview and lists what it found; it copies nothing and sends nothing into a pane. A work account's session is never copied into a personal account.">${context.switchBusy ? 'Checking…' : `Copy account switch command for ${plural(switching.refs.length, 'session')}`}</button><span class="tab-meta${switchNoteFailed() ? ' switch-error' : ''}" id="switch-note" style="flex:1 1 100%;margin:-6px 0 0">${switchNote(switching, pickedCount, rows)}</span></div>` : '';
+        const switchBar = rows.length ? `<div class="panel-actions switch-bar" style="margin-top:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap"><label class="switch-account"><span>Switch to account</span><select id="switch-to" class="select" aria-label="Account to switch the ticked sessions to" ${accountsReady ? '' : 'disabled'}><option value="">Choose account</option>${accountOptions}</select></label><button type="button" id="switch-copy" ${accountsReady && context.switchTo && switching.refs.length && !switchTooMany(switching) && !context.switchBusy ? '' : 'disabled'} title="Copies one command per ticked session to run in your terminal. It copies the session's log and its subagents folder into the chosen account's config folder and prints how to resume it there. This page first asks the tool for a read-only preview and lists what it found; it copies nothing and sends nothing into a pane. A work account's session is never copied into a personal account.">${context.switchBusy ? 'Checking…' : `Copy account switch command for ${plural(switching.refs.length, 'session')}`}</button><button type="button" class="primary-btn" id="switch-now" ${accountsReady && context.switchTo && switching.refs.length && !switchTooMany(switching) && !context.switchPreviewBusy && !switchRunning() ? '' : 'disabled'} title="Shows what switching the ticked sessions would do and asks you to confirm. Only after that does it ask each session for a handoff, stop the old agent and start a fresh Claude under the chosen account that reads it.">${context.switchPreviewBusy ? 'Checking the sessions…' : switchRunning() ? 'A switch is running' : `Switch ${plural(switching.refs.length, 'session')} now`}</button><span class="tab-meta${switchNoteFailed() ? ' switch-error' : ''}" id="switch-note" style="flex:1 1 100%;margin:-6px 0 0">${switchNote(switching, pickedCount, rows)}</span></div>` : '';
+        const panel = remote() ? '' : switchPanel(switching.excluded);
         const actions = rows.length ? `<div class="panel-actions" style="margin-top:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap"><button class="primary" type="button" id="handoff-copy" ${pickedCount && !context.handoffBusy ? '' : 'disabled'} title="Copies one command that types the handoff request into each ticked pane and presses Enter. It runs in your terminal; this page sends nothing.">${context.handoffBusy ? 'Building…' : `Copy handoff request for ${plural(pickedCount, 'session')}`}</button><button type="button" id="restart-copy" ${restart.refs.length && !context.restartBusy ? '' : 'disabled'} title="Copies one command to run in your terminal. For each ticked idle session it asks for a handoff, sends /clear, then tells the session to read the handoff and start its background tasks again. A pane that has the focus, is busy or is a firstmate session is refused. This page sends nothing.">${context.restartBusy ? 'Building…' : `Copy handoff and restart command for ${plural(restart.refs.length, 'session')}`}</button><span class="tab-meta">Nothing starts ticked. Tick a working session only if you want to interrupt its turn.</span><span class="tab-meta" id="restart-note" style="flex:1 1 100%;margin:-6px 0 0">${escapeHtml(restartNote(restart, pickedCount))}</span></div>` : '';
-        body = rows.length ? `<article class="card"><div class="card-head"><h3>Sessions by context used</h3><span class="pill ${due ? 'warn' : 'good'}">${due ? `${plural(due, 'session')} over ${thresholds.warn}%` : `none over ${thresholds.warn}%`}</span></div><div class="card-body">${leaderNotice(problems)}${context.compact ? `<div class="ctx-compact">${sortedContextRows(rows).map(row => contextCompactRow(row, thresholds)).join('')}</div>` : `<table class="ctx-table"><thead><tr>${contextHead()}</tr></thead><tbody>${sortedContextRows(rows).map(row => contextRow(row, thresholds)).join('')}</tbody></table>`}${actions}${switchBar}<div class="tab-meta" style="margin-top:12px">Amber from ${thresholds.warn}%, red from ${thresholds.high}%. A ~ means estimated from the transcript. Sessions with no live pane are not listed; an archived session's last context shows on the Archive group tab. Restart an idle session; leave a busy one. Every firstmate and secondmate lives in the ${escapeHtml(workspace)} workspace, one tab each, and a label exists once; a restore refuses to break this. Nothing here moves, closes or restarts anything; Open only switches your Herdr window to that session's tab.</div></div></article>` : '<div class="empty">No live agent sessions.</div>';
+        body = rows.length ? `<article class="card"><div class="card-head"><h3>Sessions by context used</h3><span class="pill ${due ? 'warn' : 'good'}">${due ? `${plural(due, 'session')} over ${thresholds.warn}%` : `none over ${thresholds.warn}%`}</span></div><div class="card-body">${leaderNotice(problems)}${context.compact ? `<div class="ctx-compact">${sortedContextRows(rows).map(row => contextCompactRow(row, thresholds)).join('')}</div>` : `<table class="ctx-table"><thead><tr>${contextHead()}</tr></thead><tbody>${sortedContextRows(rows).map(row => contextRow(row, thresholds)).join('')}</tbody></table>`}${actions}${switchBar}${panel}<div class="tab-meta" style="margin-top:12px">Amber from ${thresholds.warn}%, red from ${thresholds.high}%. A ~ means estimated from the transcript. Sessions with no live pane are not listed; an archived session's last context shows on the Archive group tab. Restart an idle session; leave a busy one. Every firstmate and secondmate lives in the ${escapeHtml(workspace)} workspace, one tab each, and a label exists once; a restore refuses to break this. Apart from Switch now, which asks first, nothing here moves, closes or restarts anything; Open only switches your Herdr window to that session's tab.</div></div></article>` : `<div class="empty">No live agent sessions.</div>${panel}`;
       }
       section.innerHTML = `${rolloverBanner()}${head}${planRail()}${codexRail()}${body}${rolloverCard()}`;
       section.setAttribute('aria-busy', String(busy));
@@ -2636,7 +2716,7 @@ created: 2026-09-10
         context.sort = context.sort.key === column.key ? { key: column.key, dir: context.sort.dir === 'asc' ? 'desc' : 'asc' } : { key: column.key, dir: column.first };
         renderContext();
       }));
-      section.querySelectorAll('.handoff-pick').forEach(box => box.addEventListener('change', () => { context.picked.set(box.dataset.pick, box.checked); context.switchResult = null; renderContext(); }));
+      section.querySelectorAll('.handoff-pick').forEach(box => box.addEventListener('change', () => { context.picked.set(box.dataset.pick, box.checked); context.switchResult = null; context.switchPreview = null; context.switchError = ''; renderContext(); }));
       section.querySelectorAll('.open-tab').forEach(button => button.addEventListener('click', event => { event.preventDefault(); openTab(button); }));
       const handoff = document.querySelector('#handoff-copy');
       if (handoff) handoff.addEventListener('click', copyHandoff);
@@ -2644,9 +2724,17 @@ created: 2026-09-10
       const restartButton = document.querySelector('#restart-copy');
       if (restartButton) restartButton.addEventListener('click', copyRestart);
       const switchSelect = document.querySelector('#switch-to');
-      if (switchSelect) switchSelect.addEventListener('change', () => { context.switchTo = switchSelect.value; context.switchResult = null; renderContext(); });
+      if (switchSelect) switchSelect.addEventListener('change', () => { context.switchTo = switchSelect.value; context.switchResult = null; context.switchPreview = null; context.switchError = ''; renderContext(); });
       const switchButton = document.querySelector('#switch-copy');
       if (switchButton) switchButton.addEventListener('click', copySwitch);
+      document.querySelector('#switch-now')?.addEventListener('click', previewSwitch);
+      document.querySelector('#switch-go')?.addEventListener('click', startSwitch);
+      document.querySelector('#switch-cancel')?.addEventListener('click', () => { context.switchPreview = null; renderContext(); });
+      wireSwitchJob(section);
+    };
+    const wireSwitchJob = scope => {
+      scope.querySelector('#switch-dismiss')?.addEventListener('click', dismissSwitch);
+      scope.querySelectorAll('[data-switch-resume]').forEach(button => button.addEventListener('click', () => copyResume(button.dataset.switchResume)));
     };
     // The server finds the tab from the live pane list and refuses a pane that runs another session than the row's; the page sends only the session name, the pane id and the row's 8-character session id.
     const openTab = async button => {
@@ -2721,6 +2809,103 @@ created: 2026-09-10
         if (state.view === 'context') renderContext();
       }
     };
+    // Asks what a switch of the ticked sessions would do. Nothing is typed or written; an answer for ticks or an account that changed meanwhile is dropped.
+    const previewSwitch = async () => {
+      const asked = () => { const plan = switchPlan(contextRows().rows.filter(row => row.pane_id), context.picked); return JSON.stringify([plan.refs, plan.excluded.map(item => item.ref).filter(Boolean), context.switchTo]); };
+      const before = asked();
+      const [refs, others, to] = JSON.parse(before);
+      if (remote() || !refs.length || refs.length > context.switchMax || !to || context.switchPreviewBusy || switchRunning()) return;
+      // A ticked session that cannot be switched is sent too, so it is listed as skipped during the run as well; only past the server's limit is it left out.
+      const panes = refs.length + others.length <= context.switchMax ? [...refs, ...others] : refs;
+      context.switchPreviewBusy = true; context.switchPreview = null; context.switchResult = null; context.switchError = ''; renderContext();
+      let shown = false;
+      try {
+        const result = await api.run('account-switch-preview', { panes, to });
+        if (asked() === before) { context.switchPreview = result; shown = true; }
+      } catch (error) {
+        context.switchError = error.code === 'unknown_action' ? ACCOUNT_STALE : error.message;
+      } finally {
+        context.switchPreviewBusy = false;
+        if (state.view === 'context') renderContext();
+        if (shown) document.querySelector('#switch-confirm')?.scrollIntoView?.({ block: 'nearest' });
+      }
+    };
+    // Starts exactly what the confirm box shows: the server refuses a plan that is old or used, or a list of sessions that is not the one it previewed.
+    const startSwitch = async () => {
+      const preview = context.switchPreview;
+      if (!preview?.plan || remote() || switchRunning()) return;
+      const sessions = preview.rows.filter(row => row.action === 'switch').map(switchKey);
+      context.switchStarting = true; context.switchError = ''; renderContext();
+      try {
+        await api.run('account-switch-run', { plan: preview.plan, to: preview.to, sessions });
+        // A session that keeps its tick would be offered again the moment the run ends.
+        for (const key of sessions) context.picked.delete(key);
+        context.switchPreview = null;
+      } catch (error) {
+        context.switchPreview = null;
+        context.switchError = error.message;
+      } finally {
+        // Also after a refusal or a lost answer: a run may be going, this press's or one started from another window.
+        context.switchAwaiting = true;
+        await fetchSwitch();
+        context.switchStarting = false;
+        if (state.view === 'context') renderContext();
+      }
+    };
+    let switchTimer = null;
+    // While one run goes on only its own box is drawn again, so a selection, an open list or a focused field elsewhere in the tab stays.
+    // An error line sits above the box, so the whole tab is drawn again when it comes or goes.
+    const drawSwitchJob = (before, errorBefore) => {
+      const job = context.switchJob;
+      const box = document.querySelector('#switch-job-box');
+      if (!box || context.switchPreview || context.switchJobError !== errorBefore || job?.state !== 'running' || before?.state !== 'running' || before.id !== job.id) return renderContext();
+      const focused = document.activeElement?.dataset?.switchResume;
+      box.innerHTML = switchProgress();
+      wireSwitchJob(box);
+      if (focused) box.querySelector(`[data-switch-resume="${focused}"]`)?.focus();
+    };
+    // Reads how far the last run is, and again while it is running and the Context tab is open.
+    const fetchSwitch = async () => {
+      clearTimeout(switchTimer);
+      if (remote()) return;
+      const before = context.switchJob;
+      const errorBefore = context.switchJobError;
+      const seen = JSON.stringify([before, errorBefore]);
+      try {
+        const { job } = await api.run('account-switch-status');
+        let dismissed = '';
+        try { dismissed = localStorage.getItem(SWITCH_DISMISS_KEY) || ''; } catch { /* a private window just shows it again */ }
+        // What an earlier run left goes with the run it was dismissed under: run ids sort by when they started.
+        context.switchJob = job && job.id !== dismissed ? { ...job, sessions: job.sessions.filter(row => !row.earlier || row.earlier > dismissed) } : null;
+        context.switchJobError = '';
+        context.switchAwaiting = false;
+      } catch (error) {
+        context.switchJobError = error.code === 'unknown_action' ? '' : `The switch's progress could not be read: ${error.message}`;
+        if (error.code === 'unknown_action') context.switchAwaiting = false;
+      }
+      const job = context.switchJob;
+      const ended = before?.state === 'running' && job && job.state !== 'running';
+      if (ended) {
+        const tried = job.sessions.filter(row => row.confirmed);
+        showToast(`The switch ${job.state === 'finished' ? 'finished' : 'stopped'}: ${tried.filter(row => row.state === 'switched').length} of ${plural(tried.length, 'session')} switched to ${job.to}.`);
+      }
+      // Drawn only when something changed: every draw takes the focus and any selection with it.
+      if (state.view === 'context' && seen !== JSON.stringify([job, context.switchJobError])) drawSwitchJob(before, errorBefore);
+      if (ended) loadContext();
+      // A run that was just asked for is looked for again after a failed read too.
+      if ((job?.state === 'running' || context.switchAwaiting) && state.view === 'context') switchTimer = setTimeout(fetchSwitch, SWITCH_POLL_MS);
+    };
+    // `key` is the session's place in the list and the step's place in it, as the button that asks carries them.
+    const copyResume = key => {
+      const [index, number] = String(key).split(':').map(Number);
+      const step = context.switchJob?.sessions[index]?.resume[number];
+      return step?.copy ? copy(step.copy, step.where === 'file' ? 'Path copied' : step.where === 'claude' ? 'Message copied' : 'Command copied') : undefined;
+    };
+    const dismissSwitch = () => {
+      try { localStorage.setItem(SWITCH_DISMISS_KEY, context.switchJob?.id || ''); } catch { /* the dismissal just is not remembered */ }
+      context.switchJob = null;
+      renderContext();
+    };
     // The accounts the tool reads from the owner's account map. A read that fails only turns the switch off: it never blanks the sessions table.
     const fetchAccounts = async () => {
       if (remote()) { context.accounts = []; context.switchTo = ''; context.accountsError = ACCOUNT_THIS_MACHINE_ONLY; return; }
@@ -2741,7 +2926,7 @@ created: 2026-09-10
       context.loading = true; context.error = '';
       renderContext();
       try {
-        const [gauge, leader] = await Promise.allSettled([api.run('context-gauge'), api.run('leader-space'), fetchAccounts()]);
+        const [gauge, leader] = await Promise.allSettled([api.run('context-gauge'), api.run('leader-space'), fetchAccounts(), fetchSwitch()]);
         if (gauge.status === 'rejected') throw gauge.reason;
         context.data = gauge.value;
         context.leader = leader.status === 'fulfilled' ? leader.value : null;
@@ -2868,7 +3053,7 @@ created: 2026-09-10
     document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => {
       state.view = button.dataset.view;
       render();
-      if (state.view === 'context') { if (!context.data && !context.loading) loadContext(); if (!plan.data && !plan.error && !plan.loading) loadPlan(false); if (!codex.data && !codex.error && !codex.loading) loadCodex(); if (!rollover.data && !rollover.error && !rollover.loading) loadRollover(); return; }
+      if (state.view === 'context') { if (!context.data && !context.loading) loadContext(); else if (context.switchJob?.state === 'running') fetchSwitch(); if (!plan.data && !plan.error && !plan.loading) loadPlan(false); if (!codex.data && !codex.error && !codex.loading) loadCodex(); if (!rollover.data && !rollover.error && !rollover.loading) loadRollover(); return; }
       if (state.view === 'group' && !context.data && !context.loading) loadContext();
       if (state.view !== 'restart') {
         syncSnapshotSelect();

@@ -43,7 +43,7 @@ function makeDocument() {
 }
 
 // routes: { action: data | (params, machine) => data }. The page asks for a token first, then POSTs { action, params } to the run endpoint.
-async function bootPage({ routes }) {
+async function bootPage({ routes, storage }) {
   const { document, elements } = makeDocument();
   const copied = [];
   const calls = [];
@@ -52,7 +52,7 @@ async function bootPage({ routes }) {
     console,
     window: { addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }), location: { href: 'http://127.0.0.1/', search: '', hash: '' }, innerWidth: 1200 },
     navigator: { clipboard: { writeText: async (text) => { copied.push(text); } } },
-    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    localStorage: storage || { getItem: () => null, setItem() {}, removeItem() {} },
     CSS: { escape: (value) => String(value) },
     setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {}, requestAnimationFrame: () => 0,
     URL, URLSearchParams, Intl,
@@ -72,7 +72,7 @@ async function bootPage({ routes }) {
   };
   const context = vm.createContext(sandbox);
   // The appended line runs inside the page's own script scope, so it can hand the tests the page's own state and functions.
-  vm.runInContext(`${script}\n;globalThis.__page = { state, render, renderRestart, restart, api, runCleanupPreview, runArchiveAllPreview, previewReconcile, loadBundles, loadSessions, machines, remote, remoteBlocked, onMachine, commandAttr, unknownReason, selectMachine, loadMachines, renderMachineBar, organizerCall, copy, context, rollover, runRollover, showToast, applyBlocked, plan, codex, renderContext, refreshAll, contextBusy, contextRows, copySwitch, switchPlan };`, context, { filename: 'organizer-page-script.js' });
+  vm.runInContext(`${script}\n;globalThis.__page = { state, render, renderRestart, restart, api, runCleanupPreview, runArchiveAllPreview, previewReconcile, loadBundles, loadSessions, machines, remote, remoteBlocked, onMachine, commandAttr, unknownReason, selectMachine, loadMachines, renderMachineBar, organizerCall, copy, context, rollover, runRollover, showToast, applyBlocked, plan, codex, renderContext, refreshAll, contextBusy, contextRows, copySwitch, switchPlan, previewSwitch, startSwitch, fetchSwitch, dismissSwitch, copyResume };`, context, { filename: 'organizer-page-script.js' });
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   await settle();
   await settle();

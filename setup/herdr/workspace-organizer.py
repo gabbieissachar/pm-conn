@@ -34,7 +34,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import claude_config_dirs as claude_dirs
 
@@ -8323,12 +8323,21 @@ class HandoffRun:
         return [{**{key: value for key, value in item.items() if key != "draft"}, **({"note": self.notes[pane_id]} if pane_id in self.notes else {})}
                 for pane_id, item in self.record["panes"].items()]
 
-    def resume_lines(self) -> list[str]:
-        lines = []
+    def resume_steps(self) -> list[dict[str, Any]]:
+        """What to do by hand for a pane that stopped: the terminal's `line`, and the same in parts for a caller that shows it: what to say (`say`),
+        the text to copy (`copy`, None when there is none) and where it goes (`where`: a shell prompt, the Claude session, or nowhere to type)."""
+        steps = []
         for pane_id, pane in self.record["panes"].items():
             if pane.get("clear_text_typed_at") and pane.get("state") != "sent" and self.documents.get(pane_id):
-                lines.append(handoff_resume_line(self.name(pane_id), self.documents[pane_id]))
-        return lines
+                steps.append({
+                    "pane_id": pane_id, "line": handoff_resume_line(self.name(pane_id), self.documents[pane_id]), "where": "claude",
+                    "say": "/clear was typed and may have run. Resume it by hand: type this into the session.",
+                    "copy": HANDOFF_RESUME_TEXT.format(path=self.documents[pane_id]),
+                })
+        return steps
+
+    def resume_lines(self) -> list[str]:
+        return [step["line"] for step in self.resume_steps() if step["line"]]
 
 
 def handoff_run_id() -> str:
@@ -8487,6 +8496,10 @@ SWITCH_OPTION_DROPPED = {"-c": "none", "--continue": "none", "--fork-session": "
 # Only a word shaped like an option is ever printed: a value that starts with a dash after an option not known here looks like one more option.
 SWITCH_OPTION_NAME = re.compile(r"-[A-Za-z]|--[A-Za-z][A-Za-z0-9-]{0,60}")
 SWITCH_OPTION_UNNAMED = "a word that is not an option name"
+
+
+# A line that cannot carry every option never keeps these: skipping permission prompts must not outlive the limits it ran under.
+SWITCH_SKIPS_PERMISSIONS = frozenset({"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"})
 
 
 def switch_launch_options(argv: list[str]) -> tuple[list[str], list[str], list[str]]:
@@ -8732,6 +8745,7 @@ class SwitchRun(HandoffRun):
         self.options = options  # the old Claude's launch options, not recorded either
         self.switch = claude_dirs.load_script("claude-account-switch.py")
         self.command: str | None = None  # the line typed into the shell
+        self.plain_command: str | None = None  # the same without any option value, for a file or a page
         self.target_folder: Path | None = None
         self.asking_old = False
         self.copying = False
@@ -8827,6 +8841,7 @@ class SwitchRun(HandoffRun):
         if SWITCH_IMAGE_MARK in held:
             self.fail(pane_id, "draft_image")
         handoff_call(["pane", "send-keys", pane_id, "ctrl+g"], self.session)
+        self.update(pane_id, draft_read_typed_at=now())
         deadline = time.monotonic() + handoff_seconds(10)
         path = next(iter(self.editors(pane_id)), None)
         while path is None:
@@ -8848,6 +8863,7 @@ class SwitchRun(HandoffRun):
         self.wait_composer(pane_id, id8, "typed", "draft_unreadable", quiet=True)  # Ctrl+C would interrupt a turn that started while the editor was open
         self.draft = draft
         handoff_call(["pane", "send-keys", pane_id, "ctrl+c"], self.session)  # once: a second Ctrl+C would end Claude
+        self.update(pane_id, draft_clear_typed_at=now())
         self.wait_composer(pane_id, id8, "empty", "draft_not_cleared")
 
     def paste(self, pane_id: str, draft: str) -> bool:
@@ -8857,6 +8873,7 @@ class SwitchRun(HandoffRun):
             handoff_call(["pane", "send-text", pane_id, f"\x1b[200~{words}\x1b[201~"], self.session)
         except OrganizerError:
             return False  # Herdr's message would repeat the draft
+        self.update(pane_id, draft_paste_typed_at=now())
         deadline = time.monotonic() + handoff_seconds(10)
         while True:
             composer, held = handoff_classify(self.read_screen(pane_id))
@@ -8866,10 +8883,13 @@ class SwitchRun(HandoffRun):
                 return False
             time.sleep(handoff_seconds(0.25))
 
-    def draft_kept_words(self, pane_id: str) -> str:
+    def draft_paste_when(self, pane_id: str) -> str:
         pane = self.record["panes"][pane_id]
         message = switch_exit_typed(pane) and self.documents.get(pane_id) and (not self.copying or pane.get("clear_text_typed_at"))
-        when = "after typing the resume message" if message else "by hand"
+        return "after typing the resume message" if message else "by hand"
+
+    def draft_kept_words(self, pane_id: str) -> str:
+        when = self.draft_paste_when(pane_id)
         return f'Its unsent draft was not put back. It is saved in {self.path} under "draft": paste it {when}, if the box does not hold it already.'
 
     def place_draft(self, pane_id: str) -> None:
@@ -8986,8 +9006,8 @@ class SwitchRun(HandoffRun):
         named = f"claude --resume {shlex.quote(self.session_id)}"
         if named not in found["resume_command"]:
             self.fail(pane_id, "copy_failed", "The resume command is not one this command knows.")
-        resumed = " ".join([SWITCH_NO_ACCOUNT_DIALOG, named, *(shlex.quote(word) for word in self.options)])
-        self.command = found["resume_command"].replace(named, resumed, 1)
+        line = lambda words: found["resume_command"].replace(named, " ".join([SWITCH_NO_ACCOUNT_DIALOG, named, *(shlex.quote(word) for word in words)]), 1)
+        self.command, self.plain_command = line(self.options), line(self.flags())
         added = (result.get("result") or {}).get("hooks_added", []) + (result.get("result") or {}).get("skills_added", [])
         self.update(pane_id, state="copied", copied=outcome["copied"], kit_state=result["state"], kit_added=added)
         self.check_chain(pane_id, result)
@@ -9018,6 +9038,7 @@ class SwitchRun(HandoffRun):
         self.update(pane_id, kit_state=result["state"], kit_added=added)
         self.check_chain(pane_id, result)
         self.command = switch_launch_command(self.target_folder, args.fm_home, self.options)
+        self.plain_command = switch_launch_command(self.target_folder, args.fm_home, self.flags())
 
     # step C
     def type_command(self, pane_id: str) -> None:
@@ -9145,7 +9166,9 @@ class SwitchRun(HandoffRun):
         self.check(pane_id, id8, quiet=False, empty=False)
         answers = True
         if handoff_limit_menu(self.read_screen(pane_id)):
+            self.update(pane_id, limit_menu_at_start=True)
             self.dismiss_limit_menu(pane_id, id8)
+            self.update(pane_id, old_account_cannot_answer="its usage limit is reached")
             answers = False
         self.check(pane_id, id8, empty=False)
         composer, held = handoff_classify(self.read_screen(pane_id))
@@ -9190,54 +9213,93 @@ class SwitchRun(HandoffRun):
         finally:
             self.place_draft(pane_id)
 
-    def resume_lines(self) -> list[str]:
-        """What to do by hand for a pane that stopped (never for the run record: the line holds the full session id it never keeps)."""
-        lines: list[str] = []
+    def option_names(self) -> list[str]:
+        """The names of the launch options that are carried, without their values."""
+        return switch_launch_options(["claude", *self.options])[1]
+
+    def flags(self) -> list[str]:
+        """The carried options that take no value, so a line holding only these holds nothing of what the person passed in. When that leaves a
+        valued option off, the flags that skip permission prompts are left off too."""
+        names = self.option_names()
+        kept = [name for name in names if name in SWITCH_OPTION_FLAG]
+        return kept if len(kept) == len(names) else [name for name in kept if name not in SWITCH_SKIPS_PERMISSIONS]
+
+    def resume_steps(self, names_only: bool = False) -> list[dict[str, Any]]:
+        """As for a handoff run, with the steps of the switch. The text holds the full session id the record never keeps. With `names_only`, for a
+        caller that puts the steps in a file or on a page, the line that starts or resumes Claude holds no option value (a value can hold anything):
+        its flags stay, and the other options are named. A step with no `line` is a second thing to copy for the line before it."""
+        steps: list[dict[str, Any]] = []
+        command = self.plain_command if names_only else self.command
+        valued = [name for name in self.option_names() if name not in SWITCH_OPTION_FLAG] if names_only else []
+        more = (f" The old Claude was also started with {', '.join(valued)}. Their values are not kept here, so add them yourself if the session "
+                "needs them.") if valued else ""
+        skipped = [name for name in self.option_names() if name in SWITCH_SKIPS_PERMISSIONS] if valued else []
+        if skipped:
+            more += f" Left off this line until those are back: {', '.join(skipped)}."
+        account = f"account {self.args.to!r}"
+
+        def add(pane_id: str, line: str | None, say: str, copy: str | None, where: str = "shell", after: str = "") -> None:
+            steps.append({"pane_id": pane_id, "line": f"{self.name(pane_id)}: {line}{after}" if line else None, "say": say + after, "copy": copy,
+                          "where": where})
+
         for pane_id, pane in self.record["panes"].items():
             if pane.get("state") == "sent":
                 continue
-            name = self.name(pane_id)
             # On the usual way the start line carries no message: what the fresh Claude is told is typed once it is up.
             message = "" if self.copying or not self.documents.get(pane_id) else HANDOFF_RESUME_TEXT.format(path=self.documents[pane_id])
-            then = f"  Then, once Claude is up under account {self.args.to!r}, type: {message}" if message else ""
+            then = f"  Then, once Claude is up under {account}, type: {message}" if message else ""
             if switch_exit_typed(pane):
-                if self.command and not pane.get("resume_typed_at"):
+                if command and not pane.get("resume_typed_at"):
                     if pane.get("step") == "stop_agent":  # that step ends only once the old agent is seen to be gone
-                        lines.append(f"{name}: /exit was typed and may have run. Once the old agent has stopped, run at a shell prompt in that pane: {self.command}{then}")
+                        add(pane_id, f"/exit was typed and may have run. Once the old agent has stopped, run at a shell prompt in that pane: {command}{then}",
+                            "/exit was typed and may have run. Once the old agent has stopped, run this at a shell prompt in that pane.", command, after=more)
                     else:
                         done = " and the copy is done" if pane.get("copied") is not None else ""
-                        lines.append(f"{name}: the old agent was stopped{done}. At a shell prompt in that pane, run: {self.command}{then}")
-                elif not self.command:
+                        add(pane_id, f"the old agent was stopped{done}. At a shell prompt in that pane, run: {command}{then}",
+                            f"The old agent was stopped{done}. At a shell prompt in that pane, run this.", command, after=more)
+                    if message:
+                        add(pane_id, None, f"Then, once Claude is up under {account}, type this into it.", message, "claude")
+                elif not command:
                     extra = (f" --from {shlex.quote(self.args.source)}" if self.args.source else "") + (f" --fm-home {shlex.quote(self.args.fm_home)}" if self.args.fm_home else "")
-                    lines.append(
-                        f"{name}: /exit was typed and may have run. Once the old agent has stopped, run: python3 {shlex.quote(str(SWITCH_SCRIPT))} "
-                        f"{self.session_id} --to {self.args.to}{extra} --execute, then the resume command it prints."
-                    )
+                    copying = f"python3 {shlex.quote(str(SWITCH_SCRIPT))} {self.session_id} --to {self.args.to}{extra} --execute"
+                    add(pane_id, f"/exit was typed and may have run. Once the old agent has stopped, run: {copying}, then the resume command it prints.",
+                        "/exit was typed and may have run. Once the old agent has stopped, run this, then the resume command it prints.", copying)
                 elif pane.get("reason") == "herdr_error" and pane.get("step") in ("start_fresh", "resume_session"):
-                    lines.append(f"{name}: the old agent was stopped, and the next line may not have been typed or submitted. Only if the pane shows a shell "
-                                 f"prompt without it, run: {self.command}{then}")
+                    words = "he old agent was stopped, and the next line may not have been typed or submitted. Only if the pane shows a shell prompt without it, run"
+                    add(pane_id, f"t{words}: {command}{then}", f"T{words} this.", command, after=more)
+                    if message:
+                        add(pane_id, None, f"Then, once Claude is up under {account}, type this into it.", message, "claude")
                 elif not self.copying and pane.get("reason") == "started_elsewhere":  # first: it holds whether or not the message was sent before
                     what = ("a Claude in that pane now runs under another account" if pane.get("prompt_sent_at")
                             else "the Claude that started runs under another account and was given nothing")
-                    lines.append(f"{name}: {what} (a shell alias or function named claude can do that). /exit it, start Claude under account "
-                                 f"{self.args.to!r} (/status shows which), and type: {message}")
+                    words = f"{what} (a shell alias or function named claude can do that)."
+                    add(pane_id, f"{words} /exit it, start Claude under {account} (/status shows which), and type: {message}",
+                        f"{words[0].upper()}{words[1:]} /exit it, start Claude under {account} (/status shows which), and type this into it.", message, "claude")
                 elif not self.copying and pane.get("prompt_sent_at"):
-                    look = f"Look at the pane: it should show Claude under account {self.args.to!r} reading {self.documents[pane_id]}."
+                    look = f"Look at the pane: it should show Claude under {account} reading {self.documents[pane_id]}."
                     if pane.get("reason") == "blocked":  # it asks something about the message, so the message got there
-                        lines.append(f"{name}: the fresh Claude was sent its handoff. {look}")
+                        add(pane_id, f"the fresh Claude was sent its handoff. {look}", f"The fresh Claude was sent its handoff. {look}", None, "claude")
                     else:  # recorded before it is sent, so it is never sent twice: that is no proof that it arrived
-                        lines.append(f"{name}: the fresh Claude's handoff message may not have arrived. {look} If the conversation does not show the message, type: {message}")
+                        words = f"the fresh Claude's handoff message may not have arrived. {look} If the conversation does not show the message,"
+                        add(pane_id, f"{words} type: {message}", f"T{words[1:]} type this into it.", message, "claude")
                 elif not self.copying:
-                    lines.append(f"{name}: the command that starts the fresh Claude was typed, and it was not given its handoff. Once Claude is in that pane "
-                                 f"under account {self.args.to!r} (/status shows it), type: {message}")
+                    words = "the command that starts the fresh Claude was typed, and it was not given its handoff."
+                    add(pane_id, f"{words} Once Claude is in that pane under {account} (/status shows it), type: {message}",
+                        f"T{words[1:]} Once Claude is in that pane under {account} (/status shows it), type this into it.", message, "claude")
                 elif not pane.get("clear_text_typed_at"):
-                    lines.append(f"{name}: the resume command was typed. Look at the pane: it should show the session running under account {self.args.to!r}.")
+                    add(pane_id, f"the resume command was typed. Look at the pane: it should show the session running under {account}.",
+                        f"The resume command was typed. Look at the pane first: it should show the session running under {account}. "
+                        "Only if it shows a shell prompt, run this.", command, after=more)
             elif self.documents.get(pane_id):
-                lines.append(f"{name}: nothing was stopped, and the session still runs where it was. Its handoff is in {self.documents[pane_id]}.")
-        lines += super().resume_lines()
+                add(pane_id, f"nothing was stopped, and the session still runs where it was. Its handoff is in {self.documents[pane_id]}.",
+                    "Nothing was stopped, and the session still runs where it was. Its handoff is in this file.", self.documents[pane_id], "file")
+        steps += super().resume_steps()
         if self.draft is not None and not self.draft_placed:
-            lines += [f"{self.name(pane_id)}: {self.draft_kept_words(pane_id)}" for pane_id, pane in self.record["panes"].items() if pane.get("state") != "sent"]
-        return lines
+            for pane_id, pane in self.record["panes"].items():
+                if pane.get("state") != "sent":
+                    add(pane_id, self.draft_kept_words(pane_id), f'Its unsent draft was not put back. It is saved in this file under "draft": paste it '
+                        f"{self.draft_paste_when(pane_id)}, if the box does not hold it already.", str(self.path), "file")
+        return steps
 
 
 def switch_pane_args(args: argparse.Namespace, private: dict[str, Any]) -> argparse.Namespace:
@@ -9630,9 +9692,12 @@ SWITCH_MISSING_LIMIT = 2
 SWITCH_HELD_BACK = "Not started: two panes had no fresh Claude come up, and none came up between them."
 
 
-def switch_bulk_one(args: argparse.Namespace, session: str, row: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
+def switch_bulk_one(
+    args: argparse.Namespace, session: str, row: dict[str, Any], report: Callable[[dict[str, Any]], None]
+) -> tuple[dict[str, Any], list[str], bool]:
     """One pane of a run: the plan again (the pane may have changed while the others ran), then switch-restart's chain. Returns the row, the
-    lines that resume it by hand when it stopped, and whether a Ctrl-C ends the run here."""
+    lines that resume it by hand when it stopped, and whether a Ctrl-C ends the run here. `report` hears the run record's name as soon as there is
+    one."""
     ref = {"pane_id": row["pane_id"], "id8": row["id8"]}
     fleet = HandoffFleet(session, bool(args.skip_fleet_gauge), list(args.fleet_home))  # read again: firstmate may have taken the pane since
     if fleet.incomplete():
@@ -9650,6 +9715,7 @@ def switch_bulk_one(args: argparse.Namespace, session: str, row: dict[str, Any])
          "skip_fleet_gauge": plan["skip_fleet_gauge"], "confirm": args.confirm},
         switch_pane_args(args, private), private["_session_id"], private["_options"],
     )
+    report({"event": "running", "pane_id": ref["pane_id"], "id8": ref["id8"], "record": run.path.name})
     run.run_pane(ref["pane_id"], ref["id8"])
     found = run.record["panes"][ref["pane_id"]]
     came_up = bool(found.get("came_up_at"))
@@ -9657,7 +9723,7 @@ def switch_bulk_one(args: argparse.Namespace, session: str, row: dict[str, Any])
     result = {**row, "from": plan["switch"]["from"], "state": found["state"], "record": str(run.path), "reason": None, "detail": None,
               "kit_added": found.get("kit_added") or [], "note": run.notes.get(ref["pane_id"]),
               "draft_left": run.draft is not None and not run.draft_placed,
-              "old_account_could_not_answer": found.get("old_account_cannot_answer"),
+              "old_account_could_not_answer": found.get("old_account_cannot_answer"), "resume": run.resume_steps(names_only=bool(args.progress_file)),
               "fresh_claude": True if came_up else False if not_up else None}  # None: no start was reached
     if found["state"] != "sent":
         reason = found.get("reason") or "internal_error"
@@ -9668,6 +9734,31 @@ def switch_bulk_one(args: argparse.Namespace, session: str, row: dict[str, Any])
     return result, run.resume_lines(), run.stop.is_set()
 
 
+@contextmanager
+def switch_bulk_progress(path: str | None) -> Iterable[Callable[[dict[str, Any]], None]]:
+    """`--progress-file`: a new private file that gets one JSON line when a pane's run record exists, one when a pane is done and one at the end, so
+    that a caller that is not this terminal can follow the run. A `done` line holds the pane's resume steps, so the file is as private as they are.
+    A path that exists, a link included, is refused."""
+    if path is None:
+        yield lambda event: None
+        return
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError as error:
+        raise OrganizerError(f"--progress-file {path!r} could not be made as a new file: {error.strerror}.") from None
+    try:
+        yield lambda event: os.write(descriptor, (json.dumps(event) + "\n").encode())
+    finally:
+        os.close(descriptor)
+
+
+def switch_file_row(row: dict[str, Any]) -> dict[str, Any]:
+    """A row as a file holds it. Its note can quote the command a permission prompt waits on: that is transcript text, which goes to the terminal only,
+    as in the run record."""
+    note = row.get("note")
+    return {**row, "note": None, "detail": (row.get("detail") or "").removesuffix(note).strip() or None} if note else row
+
+
 def switch_bulk_run_line(args: argparse.Namespace, session: str, confirm: str) -> str:
     words = ["python3", str(Path(__file__).resolve()), "--session", session, "switch-bulk", "--to", args.to]
     words += ["--all"] if args.all else [word for ref in args.pane for word in ("--pane", ref)]
@@ -9675,6 +9766,7 @@ def switch_bulk_run_line(args: argparse.Namespace, session: str, confirm: str) -
     words += ["--fm-home", args.fm_home] if args.fm_home else []
     words += ["--handoff-timeout", f"{args.handoff_timeout:g}"] if args.handoff_timeout != 600.0 else []
     words += ["--skip-fleet-gauge"] if args.skip_fleet_gauge else []
+    words += ["--skip-firstmate"] if args.skip_firstmate else []
     words += [word for home in args.fleet_home for word in ("--fleet-home", home)]
     words += ["--execute", "--confirm"]
     return " ".join(shlex.quote(word) for word in words) + f" '{confirm}'"
@@ -9805,6 +9897,8 @@ def switch_bulk_command(args: argparse.Namespace) -> None:
         raise OrganizerError("--handoff-timeout must be a positive number of seconds.")
     if args.confirm and not args.execute:
         raise OrganizerError("--confirm only applies together with --execute.")
+    if args.progress_file and not args.execute:
+        raise OrganizerError("--progress-file only applies together with --execute.")
     if args.fm_home is not None and claude_dirs.fm_home_field(args.fm_home) is None:
         raise OrganizerError("--fm-home must be an absolute path.")
     approved, approved_homes = switch_bulk_approved(args.confirm, session, args.to) if args.execute else (set(), set())
@@ -9819,7 +9913,13 @@ def switch_bulk_command(args: argparse.Namespace) -> None:
     fleet = HandoffFleet(session, bool(args.skip_fleet_gauge), list(args.fleet_home))
     world = handoff_world(session)
     rows, without_agent = switch_bulk_rows(args, session, fleet, world)
-    calls, firstmate_note = switch_firstmate_calls(args, switch, accounts, target, fleet, world, rows)
+    if args.skip_firstmate:
+        calls, firstmate_note = [], None
+        for row in rows:
+            if row["reason"] == "fleet_pane":
+                row["detail"] = "This pane belongs to firstmate, which switches its own sessions."
+    else:
+        calls, firstmate_note = switch_firstmate_calls(args, switch, accounts, target, fleet, world, rows)
     if not args.execute:
         planned = [row["id8"] for row in rows if row["action"] == "switch"]
         firstmate, keys = [], []
@@ -9854,28 +9954,29 @@ def switch_bulk_command(args: argparse.Namespace) -> None:
     interrupted = False
     interrupted_home: str | None = None
     missing, held_back, shown = 0, False, True  # panes with no fresh Claude since one last came up; whether that left one out; whether all was printed
-    with SwitchSignals() as signals, batch_run_lock("switch-bulk"):
+    with SwitchSignals() as signals, batch_run_lock("switch-bulk"), switch_bulk_progress(args.progress_file) as report:
         queued = sum(row["action"] == "switch" and row["id8"] in approved for row in rows)
         started = 0
         for row in rows:
+            skipped = None
             if row["action"] == "firstmate":  # its home's own switch reports on it, below
-                if row["id8"] in approved:
-                    done.append({**row, "state": "skipped", "reason": "fleet_pane",
-                                 "detail": "Firstmate took this pane after the preview, so Conn did not switch it. Preview again."})
-                continue
-            if row["action"] != "switch":
-                done.append({**row, "state": "skipped"})
-                continue
-            if row["id8"] not in approved:
-                done.append({**row, "state": "skipped", "reason": "not_previewed", "detail": "It was not in the preview you confirmed. Preview again to include it."})
-                continue
-            if interrupted or signals.received:
+                if row["id8"] not in approved:
+                    continue
+                skipped = {**row, "state": "skipped", "reason": "fleet_pane",
+                           "detail": "Firstmate took this pane after the preview, so Conn did not switch it. Preview again."}
+            elif row["action"] != "switch":
+                skipped = {**row, "state": "skipped"}
+            elif row["id8"] not in approved:
+                skipped = {**row, "state": "skipped", "reason": "not_previewed", "detail": "It was not in the preview you confirmed. Preview again to include it."}
+            elif interrupted or signals.received:
                 interrupted = True
-                done.append({**row, "state": "skipped", "reason": "interrupted", "detail": "Not started: the run was interrupted."})
-                continue
-            if missing >= SWITCH_MISSING_LIMIT:
+                skipped = {**row, "state": "skipped", "reason": "interrupted", "detail": "Not started: the run was interrupted."}
+            elif missing >= SWITCH_MISSING_LIMIT:
                 held_back = True
-                done.append({**row, "state": "skipped", "reason": "no_fresh_claude", "detail": SWITCH_HELD_BACK})
+                skipped = {**row, "state": "skipped", "reason": "no_fresh_claude", "detail": SWITCH_HELD_BACK}
+            if skipped:
+                done.append(skipped)
+                report({"event": "done", "row": skipped})
                 continue
             started += 1
             name = handoff_pane_name(row["label"], row["pane_id"])
@@ -9883,7 +9984,7 @@ def switch_bulk_command(args: argparse.Namespace) -> None:
             stopped = False
             try:
                 with signals.work():
-                    result, lines, stopped = switch_bulk_one(args, session, row)
+                    result, lines, stopped = switch_bulk_one(args, session, row, report)
             except KeyboardInterrupt:
                 result, lines = {**row, "state": "interrupted", "reason": "interrupted", "detail": HANDOFF_REASON_TEXT["interrupted"]}, []
             except OrganizerError as error:
@@ -9891,11 +9992,13 @@ def switch_bulk_command(args: argparse.Namespace) -> None:
             except Exception as error:  # a bug on one pane never stops the rest
                 result, lines = {**row, "state": "needs_you", "reason": "internal_error", "detail": type(error).__name__}, []
             done.append(result)
+            report({"event": "done", "row": switch_file_row(result)})
             resume_lines += lines
             interrupted = stopped or result["state"] == "interrupted" or signals.received
             if result.get("fresh_claude") is not None:
                 missing = 0 if result["fresh_claude"] else missing + 1
-            said = f"switched{'. ' + result['detail'] if result['detail'] else ''}" if result["state"] == "sent" else result["detail"]
+            told = switch_file_row(result) if args.progress_file else result  # with --progress-file the caller keeps stderr in a file too
+            said = f"switched{'. ' + told['detail'] if told['detail'] else ''}" if told["state"] == "sent" else told["detail"]
             shown = switch_say(f"[{started}/{queued}] {name}: {said}", progress) and shown
         firstmate: list[dict[str, Any]] = []
         for call in calls:
@@ -9937,7 +10040,12 @@ def switch_bulk_command(args: argparse.Namespace) -> None:
                 elif code != 0:
                     home["detail"] = output if code is None else f"Its switch ended with exit status {code}; its own words are above."
         for id8 in sorted(approved - {row["id8"] for row in rows}):
-            done.append({"pane_id": "-", "id8": id8, "label": "", "state": "skipped", "reason": "session_moved", "detail": HANDOFF_REASON_TEXT["session_moved"]})
+            gone = {"pane_id": "-", "id8": id8, "label": "", "state": "skipped", "reason": "session_moved", "detail": HANDOFF_REASON_TEXT["session_moved"]}
+            done.append(gone)
+            report({"event": "done", "row": gone})
+        report({"event": "end", "kit_added": sorted({name for row in done for name in row.get("kit_added") or []}),
+                "interrupted": interrupted or signals.received,
+                "no_fresh_claude": missing >= SWITCH_MISSING_LIMIT})  # a caller with another Herdr session to switch stops on either
         switched = sum(row["state"] == "sent" for row in done)
         failed = sum(row["state"] not in ("sent", "skipped") for row in done)
         result = {
@@ -9949,10 +10057,11 @@ def switch_bulk_command(args: argparse.Namespace) -> None:
         }
         kept = HANDOFF_RUN_DIR / f"{handoff_run_id()}-summary.txt"
         lines = switch_bulk_result_lines(result, len(approved))  # not inside `work`: a signal from here on cuts nothing short
-        if signals.hung_up or not shown:
+        keep = not args.progress_file  # that file already holds each pane's end, and the summary's lines hold option values no file may get
+        if keep and (signals.hung_up or not shown):
             lines.append(f"This summary is also saved in {kept}")
         shown = switch_say(json.dumps(result, indent=2) if args.json else "\n".join(lines), sys.stdout) and shown
-        if signals.hung_up or not shown:  # after the print, so that a failed write never costs what the terminal can still show
+        if keep and (signals.hung_up or not shown):  # after the print, so that a failed write never costs what the terminal can still show
             switch_bulk_keep(kept, "\n".join(lines))
         named_skipped = args.pane and any(row["state"] == "skipped" for row in done)
         homes_ran = sum(home["state"] == "ran" for home in firstmate)
@@ -10306,6 +10415,8 @@ def parser() -> argparse.ArgumentParser:
         help="How long to wait for each /handoff turn to finish (default 600).",
     )
     switch_bulk.add_argument("--json", action="store_true", help="Print one JSON object and nothing else (progress goes to stderr).")
+    switch_bulk.add_argument("--skip-firstmate", action="store_true", help="Never call a firstmate home's own switch; its panes are listed as skipped.")
+    switch_bulk.add_argument("--progress-file", metavar="PATH", help="With --execute: also write each pane's start and result to this new private file, one JSON line each.")
     switch_bulk.add_argument(
         "--skip-fleet-gauge", action="store_true",
         help="Go on although a home's context gauge failed. The run records say rule 6 was skipped by choice.",

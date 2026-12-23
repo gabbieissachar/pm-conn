@@ -129,7 +129,7 @@ async function startServer({ runner, toolRoot = '/fixture/tools', env = {}, fmHo
   const { createSwitches } = require('../rollover-switches');
   const rolloverView = rollover || createRollover({ env: { HERDR_ORGANIZER_ROLLOVER_HOMES: `fixture=${path.join(scratch.real, 'fixture-home')}` }, homedir: scratch.abs('nohome'), ledgerPath: path.join(scratchTools, 'state', 'workspace-organizer', 'rollover-switches', 'ledger.json') });
   const switchesView = switches || createSwitches({ rollover: rolloverView, toolRoot: scratchTools });
-  api = create({ root: '/fixture/root', port, adapter, env, toolRoot, rollover: rolloverView, switches: switchesView, ...(preview ? { preview } : {}), ...(peers ? { peers } : {}), ...(tailnet ? { tailnet } : {}) });
+  api = create({ root: '/fixture/root', port, adapter, env, toolRoot, rollover: rolloverView, switches: switchesView, ...(now ? { now } : {}), ...(preview ? { preview } : {}), ...(peers ? { peers } : {}), ...(tailnet ? { tailnet } : {}) });
   return {
     port,
     api,

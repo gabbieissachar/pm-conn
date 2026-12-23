@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import sqlite3
 import stat
@@ -6880,6 +6881,75 @@ class OwnerRecordTests(unittest.TestCase):
             with ORGANIZER.owner_record_tracking(preview):
                 pass
         self.assertEqual(calls, [], "a preview takes no snapshot")
+
+
+class SwitchBulkProgressTests(unittest.TestCase):
+    """`switch-bulk --progress-file` as the organizer page uses it: the run loop is real, the switch of one pane is a stand-in."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        self.runs = self.root / "handoff-runs"
+        self.addCleanup(signal.signal, signal.SIGHUP, signal.signal(signal.SIGHUP, signal.SIG_DFL))  # a run under nohup would stay deaf to it
+
+    def run_bulk(self, switch_one, *extra):
+        ids = ["aaaaaaa1", "aaaaaaa2", "aaaaaaa3"]
+        rows = [{"pane_id": f"w1:p{n}", "id8": id8, "label": f"Space / tab {n}", "action": "switch", "from": "old", "reason": None, "detail": None}
+                for n, id8 in enumerate(ids, 1)]
+        args = ORGANIZER.parser().parse_args([
+            "--session", "made-up", "switch-bulk", "--to", "new", "--all", "--skip-firstmate", "--json", *extra,
+            "--execute", "--confirm", f"switch-bulk:made-up:new:{','.join(ids)}"])
+        accounts = argparse.Namespace(load_accounts=dict, resolve=lambda *_: None, SwitchError=ValueError)
+        fleet = argparse.Namespace(incomplete=list)
+        with patch.object(ORGANIZER, "STATE_DIR", self.root), patch.object(ORGANIZER, "HANDOFF_RUN_DIR", self.runs), \
+             patch.object(ORGANIZER.claude_dirs, "load_script", lambda *_: accounts), patch.object(ORGANIZER, "HandoffFleet", lambda *_: fleet), \
+             patch.object(ORGANIZER, "handoff_world", lambda *_: {}), patch.object(ORGANIZER, "switch_bulk_rows", lambda *_: (rows, 0)), \
+             patch.object(ORGANIZER, "switch_bulk_one", switch_one), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            with self.assertRaises(ORGANIZER.OrganizerError):  # exit status 1: not every pane was switched
+                ORGANIZER.switch_bulk_command(args)
+
+    def test_panes_held_back_after_two_failed_starts_are_in_the_file(self):
+        tried = []
+
+        def no_fresh_claude(args, session, row, report):
+            tried.append(row["pane_id"])
+            return {**row, "state": "needs_you", "reason": "start_not_confirmed", "detail": "Not seen.", "fresh_claude": False}, [], False
+
+        progress = self.root / "progress.jsonl"
+        self.run_bulk(no_fresh_claude, "--progress-file", str(progress))
+        events = [json.loads(line) for line in progress.read_text().splitlines()]
+        self.assertEqual(tried, ["w1:p1", "w1:p2"])
+        self.assertEqual([(event["event"], event.get("row", {}).get("reason")) for event in events],
+                         [("done", "start_not_confirmed"), ("done", "start_not_confirmed"), ("done", "no_fresh_claude"), ("end", None)])
+        self.assertTrue(events[-1]["no_fresh_claude"])
+
+    def test_the_end_line_says_whether_the_next_herdr_session_may_be_started(self):
+        def run(came_up, name):
+            def switch_one(args, session, row, report):
+                up = came_up[int(row["pane_id"].rsplit("p", 1)[1]) - 1]
+                return {**row, "state": "sent" if up else "needs_you", "reason": None if up else "start_not_confirmed", "detail": None, "fresh_claude": up}, [], False
+
+            progress = self.root / name
+            self.run_bulk(switch_one, "--progress-file", str(progress))
+            return json.loads(progress.read_text().splitlines()[-1])
+
+        self.assertTrue(run([True, False, False], "last-two.jsonl")["no_fresh_claude"], "no pane was left to hold back, and it still says so")
+        self.assertFalse(run([False, True, False], "apart.jsonl")["no_fresh_claude"], "a fresh Claude came up between them")
+
+    def test_a_hangup_reaches_the_file_and_saves_a_summary_only_without_it(self):
+        def hang_up(args, session, row, report):
+            os.kill(os.getpid(), signal.SIGHUP)
+            time.sleep(5)  # the signal cuts this short
+            self.fail("the signal did not end the pane")
+
+        progress = self.root / "progress.jsonl"
+        self.run_bulk(hang_up, "--progress-file", str(progress))
+        events = [json.loads(line) for line in progress.read_text().splitlines()]
+        self.assertEqual([event["row"]["reason"] for event in events[:-1]], ["interrupted"] * 3)
+        self.assertTrue(events[-1]["interrupted"])
+        self.assertFalse(self.runs.exists(), "a summary can hold option values, which --progress-file promises no file gets")
+        self.run_bulk(hang_up)
+        self.assertEqual(len(list(self.runs.glob("*-summary.txt"))), 1)
 
 
 if __name__ == "__main__":

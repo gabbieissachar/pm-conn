@@ -478,6 +478,9 @@ test('the boundary shapes cover every field the real adapter answers with, so th
       machines: 'the list of machines is this server\'s own',
       'account-switch-accounts': 'this-machine-only, refused before any dial',
       'account-switch-command': 'this-machine-only, refused before any dial',
+      'account-switch-preview': 'this-machine-only, refused before any dial',
+      'account-switch-run': 'this-machine-only, refused before any dial',
+      'account-switch-status': 'this-machine-only, refused before any dial',
     };
     assert.deepEqual(Object.entries(own.api.ACTIONS).filter(([, spec]) => spec.local).map(([name]) => name).sort(), Object.keys(THIS_MACHINE_ONLY).sort(), 'an action is marked this-machine-only on purpose, here and in api.js');
     for (const name of Object.keys(own.api.ACTIONS)) if (!Object.hasOwn(THIS_MACHINE_ONLY, name)) assert.ok(Object.hasOwn(boundary.SHAPES, name), `${name} has a boundary shape`);

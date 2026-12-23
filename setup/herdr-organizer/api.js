@@ -30,6 +30,7 @@ const { createAdapter, AdapterError } = require('./adapter');
 const { buildShareReport } = require('./redact');
 const { createRollover } = require('./rollover');
 const { createSwitches } = require('./rollover-switches');
+const { createSwitchRuns } = require('./switch-run');
 const { createPreview } = require('./rollover-preview');
 const peersModule = require('./peers');
 const boundary = require('./boundary');
@@ -129,6 +130,7 @@ function create({ root, port, toolRoot, adapter, token, now = () => new Date(), 
   const rolloverView = rollover || createRollover({ env, now, ledgerPath: path.join(resolvedToolRoot, 'state', 'workspace-organizer', 'rollover-switches', 'ledger.json') });
   const rolloverSwitches = switches || createSwitches({ rollover: rolloverView, toolRoot: resolvedToolRoot, now });
   const rolloverPreview = preview || createPreview({ rollover: rolloverView, env });
+  const switchRuns = createSwitchRuns({ toolRoot: resolvedToolRoot, adapter: tools, env, now });
   let tier1Busy = false;
   const busyMachines = new Set();
   const selfMachine = peers ? peers.self : { id: 'local', label: 'This machine', tier: process.platform === 'darwin' ? 'private' : 'shared' };
@@ -206,6 +208,12 @@ function create({ root, port, toolRoot, adapter, token, now = () => new Date(), 
     // This machine only: the account map and the session logs it reads are this machine's, so another machine is refused before anything is sent to it.
     'account-switch-accounts': { tier: 0, local: true, params: {}, run: () => tools.accountSwitchAccounts() },
     'account-switch-command': { tier: 0, local: true, params: { panes: { type: 'array' }, to: { type: 'string' } }, run: (p) => tools.accountSwitchCommand(p.panes, p.to) },
+    // The one path on the page that types into panes (DESIGN.md "Switching accounts from the page"), this machine only. The preview asks the tool what
+    // a run would do and keeps that answer; the run starts exactly it, detached from this server, and only when the press names the account and the
+    // sessions the preview showed; the status reads what the run wrote.
+    'account-switch-preview': { tier: 0, local: true, params: { panes: { type: 'array' }, to: { type: 'string' } }, run: (p) => switchRuns.preview(p) },
+    'account-switch-run': { tier: 1, local: true, params: { plan: { type: 'string' }, to: { type: 'string' }, sessions: { type: 'array' } }, run: (p) => switchRuns.start(p) },
+    'account-switch-status': { tier: 0, local: true, params: {}, run: () => switchRuns.status() },
     // View only (no confirm, no input into any pane): shows a session's tab in the attached Herdr window. It takes
     // the tier 1 route's cross-site protections but not its one-at-a-time lock, so opening a tab never waits on a seal.
     'focus-tab': { tier: 1, lock: false, params: { session: { type: 'string' }, pane_id: { type: 'string' }, id: { type: 'string' } }, run: (p) => tools.focusTab(p.session, p.pane_id, p.id) },

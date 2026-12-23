@@ -1,6 +1,6 @@
 'use strict';
 
-// The only module that runs Herdr tooling. Every command is a fixed argument
+// The only module that runs Herdr tooling, apart from switch-job.js (a confirmed account switch). Every command is a fixed argument
 // shape spawned without a shell; nothing the browser sends becomes a command,
 // an argument list or free text for a shell. Session names are checked against
 // `herdr session list`, ids by pattern and against the live panes.
@@ -53,6 +53,9 @@ const WORKSPACE_ID_RE = /^w[A-Za-z0-9]{1,10}$/;
 const CLEANUP_CONCURRENCY = 4;
 const BUNDLE_ID_RE = /^recovery-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{10}$/;
 const PANE_ID_RE = /^(w[A-Za-z0-9]{1,10}):p[A-Za-z0-9]{1,10}$/;
+const PANE_ADDRESS_RE = /\bw[A-Za-z0-9]{1,10}:p[A-Za-z0-9]{1,10}\b/g;
+// What the parts of an account's kit are called on the page, by the kit's own names.
+const KIT_WORDS = { handoff: 'the handoff skill', 'herdr-state': 'the Herdr state hook' };
 const TAB_ID_RE = /^(w[A-Za-z0-9]{1,10}):t[A-Za-z0-9]{1,10}$/;
 const SESSION_UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const CLIENTS = new Set(['claude', 'codex']);
@@ -886,6 +889,20 @@ function createAdapter({ toolRoot, runner = defaultRunner, env = process.env, py
     return { text: HANDOFF_REQUEST, other_text: HANDOFF_REQUEST_OTHER, ready, skipped, command: lines.length ? lines.join('\n') : null };
   }
 
+  // What a person calls each pane, "space / tab" (the workspace's and the tab's labels, as the organizer tool prints them), by pane id, from the
+  // output of the three list commands. A pane with neither label has none.
+  function spaceTabNames(panes, tabs, workspaces) {
+    const tabLabels = parse.parseTabLabels(tabs) || new Map();
+    const spaceLabels = parse.parseWorkspaceLabels(workspaces) || new Map();
+    const named = (parse.parsePanes(panes) || []).map((pane) => [pane.pane_id, [spaceLabels.get(pane.workspace_id), tabLabels.get(pane.tab_id)].filter(Boolean).join(' / ')]);
+    return new Map(named.filter(([, name]) => name));
+  }
+
+  async function paneNames(session) {
+    const read = (kind) => herdrCall(session, [kind, 'list'], { timeoutMs: 20000 }).then((result) => (result.code === 0 ? result.stdout : '')).catch(() => '');
+    return spaceTabNames(...await Promise.all(['pane', 'tab', 'workspace'].map(read)));
+  }
+
   // Copy-only "ask for a handoff, clear and resume" command (`workspace-organizer.py handoff-restart`) for the ordinary
   // Claude sessions the user ticked. Nothing is sent here and the page never runs it. A reference is
   // `<herdr session>|<pane id>|<first 8 characters of its session id>`. It is kept only when a running session has a live
@@ -991,7 +1008,8 @@ function createAdapter({ toolRoot, runner = defaultRunner, env = process.env, py
     return { accounts, error: typeof data.error === 'string' && data.error ? toolWords(data.error, 300) : null, max_sessions: SWITCH_MAX_PANES };
   }
 
-  async function accountSwitchCommand(panes = [], to = '') {
+  // The checks both switch actions make before any session is looked at: references, the number of them, and an account the map lists.
+  async function switchRequest(panes, to) {
     if (!Array.isArray(panes) || panes.length === 0 || panes.some((ref) => typeof ref !== 'string' || !RESTART_REF_RE.test(ref))) {
       throw new AdapterError('Pick one or more sessions.');
     }
@@ -1000,6 +1018,10 @@ function createAdapter({ toolRoot, runner = defaultRunner, env = process.env, py
     const { accounts, error } = await accountSwitchAccounts();
     if (error) throw new AdapterError(`The account map cannot be used: ${error}`, 409, 'account_map');
     if (!accounts.some((item) => item.name === to)) throw new AdapterError('That account is not in the account map.', 409, 'unknown_account');
+  }
+
+  async function accountSwitchCommand(panes = [], to = '') {
+    await switchRequest(panes, to);
     if (!switchCommand) throw new AdapterError('The organizer cannot write the path of the account switch tool as one shell command, so no command is built. Move the tool to a folder whose name has no control characters.', 409, 'tool_path');
     const checked = await ordinaryClaudePanes(panes);
     const skipped = [...checked.skipped];
@@ -1031,6 +1053,99 @@ function createAdapter({ toolRoot, runner = defaultRunner, env = process.env, py
       else { ready.push(outcome.row); lines.push(outcome.line); }
     }
     return { ready, skipped, command: lines.length ? lines.join('\n') : null };
+  }
+
+  // What a press of the page's Switch button would do, asked of the tool's own preview and nothing else: `workspace-organizer.py switch-bulk` for the
+  // ticked sessions, one call per Herdr session, never with `--execute` and always with `--skip-firstmate`. A group's sessions are exactly the ones its
+  // preview marked, named by the confirm string the tool printed; the run (switch-run.js) passes that string back unchanged. Nothing is typed or written.
+  const SWITCH_PLAN_TIMEOUT_MS = 300000;
+  const kitScript = path.join(toolRoot, 'claude-account-kit.py');
+  // What fixes each refusal of the tool's preview (its reason code). The tool's own sentence is shown before it, so this only adds what that leaves out.
+  const SWITCH_FIXES = {
+    session_moved: 'Refresh the table and tick the session again.',
+    not_claude: 'Only a Claude session can be switched.',
+    focused: 'Then preview again.',
+    working: 'Then preview again.',
+    blocked: 'Answer the dialog in the pane, then preview again.',
+    not_idle: 'Wait until the session is idle, then preview again.',
+    composer_not_empty: 'Clear the input box in the pane, then preview again.',
+    composer_unknown: 'Look at the pane, make its input box empty, then preview again.',
+    draft_image: 'Send or delete the image in the input box, then preview again.',
+    dialog_open: 'Close the dialog in the pane, then preview again.',
+    duplicate: 'Close one of the panes that hold this session.',
+    no_session_id: 'Check the Herdr state hook of the account it runs under (claude-account-kit.py check), then restart the session.',
+    account_unknown: 'Add the account it runs under to the account map (setup/herdr/README.md), then preview again.',
+    herdr_error: 'Check that Herdr is running, then preview again.',
+  };
+  const fixFor = (table, key) => (Object.prototype.hasOwnProperty.call(table, key) ? table[key] : '');
+
+  async function accountSwitchPlan(panes = [], to = '') {
+    await switchRequest(panes, to);
+    if (!switchCommand || !organizerCommand) throw new AdapterError('The organizer cannot write the path of its own tool as one shell command, so it cannot switch from here. Move the tool to a folder whose name has no control characters.', 409, 'tool_path');
+    const checked = await ordinaryClaudePanes(panes);
+    // Every row and message of the switch names a session by its space / tab, never by its pane address.
+    const names = new Map();
+    const asked = [...checked.found, ...checked.skipped];
+    // Only a running session is asked: a name the browser sent for any other is never handed to Herdr.
+    for (const session of new Set(asked.filter((item) => item.state !== 'session not running').map((item) => item.herdr_session))) names.set(session, await paneNames(session));
+    const nameOf = (item) => names.get(item.herdr_session)?.get(item.pane_id) || (item.label && item.label !== item.pane_id ? item.label : `session ${item.id}`);
+    // Launch option names as the tool gives them: names only, never a value, or its own words for a left-out one not shaped like a name.
+    const optionNames = (list) => (Array.isArray(list) ? list.filter((name) => typeof name === 'string'
+      && (/^(-[A-Za-z]|--[A-Za-z][A-Za-z0-9-]{0,60})$/.test(name) || name === 'a word that is not an option name')) : []);
+    const rows = [];
+    const row8 = (item, rest) => rows.push({ herdr_session: item.herdr_session, pane_id: item.pane_id, id: item.id, label: nameOf(item), ...rest });
+    const skip = (item, why, fix) => row8(item, { action: 'skip', why, fix });
+    for (const item of checked.skipped) skip(item, item.state, item.state.startsWith('a firstmate') ? 'Firstmate switches its own sessions.' : SWITCH_FIXES.session_moved);
+    const bySession = new Map();
+    for (const item of checked.found) {
+      if (item.old_id) skip(item, 'cleared with /clear and Herdr still reports the old session', 'Open the pane, check it, then switch it from a terminal.');
+      else if (!SESSION_UUID_RE.test(item.session_id)) skip(item, 'its session id is not a standard one', '');
+      else bySession.set(item.herdr_session, [...(bySession.get(item.herdr_session) || []), item]);
+    }
+    const groups = [];
+    const kit = new Set();
+    for (const [session, items] of bySession) {
+      const args = [organizerScript, '--session', session, 'switch-bulk', '--to', to, ...items.flatMap((item) => ['--pane', `${item.pane_id}:${item.id}`]), '--skip-firstmate', '--json'];
+      const result = await runner(pythonBin, args, { env: runEnv(), timeoutMs: SWITCH_PLAN_TIMEOUT_MS });
+      const data = parseObject(result.stdout);
+      if (!data || !Array.isArray(data.panes)) {
+        const said = String(result.stderr).trim().split('\n').pop() || 'the switch tool did not answer';
+        for (const item of items) skip(item, result.timedOut ? 'the check took too long' : `could not be checked: ${toolWords(said, 200)}`, 'Preview again.');
+        continue;
+      }
+      if (Array.isArray(data.fleet_gauge) && data.fleet_gauge.some((home) => home && home.rule6 === 'failed')) {
+        for (const item of items) skip(item, 'the firstmate context gauge failed, so it could not be ruled out that firstmate owns this pane', 'Fix the gauge, then preview again.');
+        continue;
+      }
+      const confirm = typeof data.confirm === 'string' && data.confirm.startsWith(`switch-bulk:${session}:${to}:`) ? data.confirm : '';
+      const switching = [];
+      for (const item of items) {
+        const row = data.panes.find((pane) => pane && pane.pane_id === item.pane_id && pane.id8 === item.id);
+        if (!row) { skip(item, 'could not be checked', 'Preview again.'); continue; }
+        const said = String(row.detail || 'could not be switched').replace(PANE_ADDRESS_RE, (address) => names.get(session).get(address) || 'another pane');
+        if (row.action !== 'switch' || !confirm) { skip(item, toolWords(said, 400), fixFor(SWITCH_FIXES, row.reason)); continue; }
+        for (const name of Array.isArray(row.kit_adds) ? row.kit_adds : []) kit.add(fixFor(KIT_WORDS, name) || toolWords(name, 40));
+        const from = typeof row.from === 'string' && ACCOUNT_RE.test(row.from) ? row.from : null;
+        row8(item, {
+          action: 'switch', from,
+          files: Number.isInteger(row.files) && row.files >= 0 ? row.files : 0, bytes: Number.isInteger(row.bytes) && row.bytes >= 0 ? row.bytes : 0,
+          limit_menu: row.limit_menu === true, fm_home_set: typeof row.fm_home === 'string' && row.fm_home !== '', fm_home_unreadable: row.fm_home_unreadable === true,
+          way: row.path === 'copy' ? 'copy' : 'handoff', draft: row.draft === true,
+          options: optionNames(row.launch_options), options_left_out: optionNames(row.left_out_options), options_unreadable: row.launch_options_unreadable === true,
+          // The usual way, but a copy would be refused: it matters only if the old account cannot answer.
+          copy_problem: typeof row.copy_problem === 'string' && row.copy_problem ? toolWords(row.copy_problem.replace(PANE_ADDRESS_RE, (address) => names.get(session).get(address) || 'another pane'), 400) : null,
+        });
+        // What the run keeps for this session and never sends to the page before it is needed: the command that finishes a copy by hand.
+        const known = `${from ? ` --from ${from}` : ''}${typeof row.fm_home === 'string' && FOLDER_PATH.test(row.fm_home) ? ` --fm-home ${shellWord(row.fm_home)}` : ''}`;
+        switching.push({ pane_id: item.pane_id, id: item.id, fallback: `${switchCommand} ${item.session_id} --to ${to}${known} --execute` });
+      }
+      if (switching.length) groups.push({ session, confirm, panes: switching });
+    }
+    // Two sessions in one tab share a name: the start of the session id tells them apart.
+    const shared = new Set(rows.filter((row) => rows.some((other) => other !== row && other.label === row.label)).map((row) => row.label));
+    for (const row of rows) if (shared.has(row.label)) row.label = `${row.label} (${row.id})`;
+    const undo = kit.size ? `python3 ${shellWord(path.resolve(kitScript))} undo --account ${to} --go` : null;
+    return { to, rows, groups, kit_adds: [...kit].sort(), kit_undo: undo, tool: organizerScript, python: pythonBin };
   }
 
   // Herdr names the session a pane really runs; the gauge names the newest session it has a record for, and a
@@ -1153,6 +1268,7 @@ function createAdapter({ toolRoot, runner = defaultRunner, env = process.env, py
       pane_id: pane.pane_id,
       title: pane.title,
       tab_label: pane.tab_label,
+      space_label: pane.space_label,
       cwds: pane.cwds,
     };
   }
@@ -1206,9 +1322,13 @@ function createAdapter({ toolRoot, runner = defaultRunner, env = process.env, py
       for (const session of sessions.filter((item) => item.running && !item.isDefault && SESSION_NAME_RE.test(item.name))) {
         let named = [];
         let tabLabels = new Map();
+        let spaces = new Map();
         try {
           const result = await herdrCall(session.name, ['pane', 'list'], { timeoutMs: 20000 });
           named = (result.code === 0 && await sessionPanes(session.name, result.stdout)) || [];
+          const list = await herdrCall(session.name, ['workspace', 'list'], { timeoutMs: 20000 });
+          const labels = (list.code === 0 && parse.parseWorkspaceLabels(list.stdout)) || new Map();
+          spaces = new Map((parse.parsePanes(result.stdout) || []).map((pane) => [pane.pane_id, labels.get(pane.workspace_id) || null]));
         } catch { /* a session that cannot be read just has no pane column */ }
         try {
           const result = await herdrCall(session.name, ['tab', 'list'], { timeoutMs: 20000 });
@@ -1216,7 +1336,7 @@ function createAdapter({ toolRoot, runner = defaultRunner, env = process.env, py
         } catch { /* without tab labels a row keeps the gauge's own name */ }
         // A Claude pane Herdr names no session for (run under a config folder whose settings have no Herdr hook) is given the session of
         // the Claude process in its foreground (`sessionPanes`), so the rest of the gauge treats it like any other live pane.
-        for (const pane of named) if (!where.has(pane.agent_session_id)) where.set(pane.agent_session_id, { ...pane, tab_label: tabLabels.get(pane.tab_id) || null, herdr_session: session.name });
+        for (const pane of named) if (!where.has(pane.agent_session_id)) where.set(pane.agent_session_id, { ...pane, tab_label: tabLabels.get(pane.tab_id) || null, space_label: spaces.get(pane.pane_id) || null, herdr_session: session.name });
       }
       const rows = [];
       const homes = new Map();
@@ -1242,6 +1362,7 @@ function createAdapter({ toolRoot, runner = defaultRunner, env = process.env, py
           pane_id: pane ? pane.pane_id : null,
           title: pane ? pane.title : null,
           tab_label: pane ? pane.tab_label : null,
+          space_label: pane ? pane.space_label : null,
         };
         // A live Claude pane on a session the gauge has no percent for is read from its own transcript below.
         if (pane && percent === null && pane.agent === 'claude') unread.set(item.session_id, row);
@@ -1555,10 +1676,11 @@ function createAdapter({ toolRoot, runner = defaultRunner, env = process.env, py
     handoffRestartCommand,
     accountSwitchAccounts,
     accountSwitchCommand,
+    accountSwitchPlan,
     focusTab,
     // exposed for later phases and tests
     _internal: { runner, runEnv, herdrCall, registryScript, organizerScript, pythonBin, runPreflight, validatedAcks, preflightArgs, allowedAcknowledgements, normalizeAcks, preflightView },
   };
 }
 
-module.exports = { createAdapter, AdapterError, childEnv, defaultRunner, SESSION_NAME_RE };
+module.exports = { createAdapter, AdapterError, childEnv, defaultRunner, SESSION_NAME_RE, KIT_WORDS };

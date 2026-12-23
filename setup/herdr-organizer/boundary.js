@@ -13,7 +13,7 @@
 // policy, page-policy.js, stops a script from running even if one escape were missed). The shapes below are the top-level fields the adapter returns; a test
 // runs the actions a stand-in machine can answer against the real adapter and fails when one of their fields is missing here, and fails when a forwarded action
 // has no shape at all. The shapes of the other actions were checked by hand against the adapter's return statements, so a field added to one of those is
-// dropped (and counted) until it is listed here. The two account-switch actions never cross: they answer for this machine only, the API refuses them for another
+// dropped (and counted) until it is listed here. The account-switch actions never cross: they answer for this machine only, the API refuses them for another
 // machine before anything is sent, and so they have no shape here.
 
 const commandText = require('./command-text');

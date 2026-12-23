@@ -272,6 +272,7 @@ elif args[:2] == ["pane", "send-text"]:
     pid, text = args[2], args[3]
     if pid not in s["panes"]: fail("pane_not_found")
     i = s["internal"][pid]
+    if i.get("refuse_start") and " claude " in text: fail("send_refused")
     if text.startswith("\x1b[200~") and text.endswith("\x1b[201~"):
         if i.get("mode", "claude") == "claude" and not i.get("editor"): paste(pid, text[6:-6])
     elif "\n" in text:
@@ -662,6 +663,7 @@ ok("a pane with a draft is accepted, the preview says the draft is carried and n
 r, out = execute(ref("w1:p1", n), to, check=0); rec = record_of(out)
 assert "half a sentence" not in r.stdout and json.loads(Path(out["record"]).read_text())["panes"]["w1:p1"]["draft"] == "half a sentence, not yet sent"
 assert rec["state"] == "sent" and "draft" not in rec and rec["draft_pasted"] is True, rec
+assert rec["draft_read_typed_at"] and rec["draft_clear_typed_at"] and rec["draft_paste_typed_at"], rec  # one field for each thing typed
 command, pasted = launch_line(target), "\x1b[200~half a sentence, not yet sent\x1b[201~"
 assert steps() == ["ctrl+g", "ctrl+c", "/handoff", "/exit", "Enter", command, "Enter", "Read", pasted], steps()
 assert state()["asked"][0]["composer"] == "" and state()["internal"]["w1:p1"]["composer"] == "half a sentence, not yet sent"
@@ -720,13 +722,14 @@ def resume_line(target, n, options=()):
     words = " ".join([f"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 claude --resume {sid_for(n)}", *(shlex.quote(word) for word in options)])
     return f"(unset CLAUDE_CONFIG_DIR; {words})" if target == old_dir else f"CLAUDE_CONFIG_DIR={shlex.quote(str(target))} {words}"
 for label, kwargs, before_resume, why in (
-        ("limit menu at the start", {"limit_menu": True, "status": "blocked"}, ["escape", "/exit", "Enter"], None),
+        ("limit menu at the start", {"limit_menu": True, "status": "blocked"}, ["escape", "/exit", "Enter"], "its usage limit is reached"),
         ("limit reached by the request", {"handoff": {"limit_after_prompt": True}}, ["/handoff", "escape", "/exit", "Enter"], "its usage limit is reached"),
         ("an API error", {"handoff": {"api_error_first": True}}, ["/handoff", "/exit", "Enter"], "its turn ended in an API error")):
     n, to, target = fresh(label, **kwargs)
     r, out = execute(ref("w1:p1", n), to, check=0); rec = record_of(out)
     line = resume_line(target, n)
     assert rec["state"] == "sent" and rec["copied"] is True and rec.get("old_account_cannot_answer") == why, (label, rec)
+    assert rec.get("limit_menu_at_start") is (True if label == "limit menu at the start" else None), (label, rec)
     tail = steps()
     assert tail[:len(before_resume) + 2] == before_resume + [line, "Enter"] and tail[len(before_resume) + 2:-1][:3] == ["/handoff", "/clear", "Enter"] and tail[-1].split()[0] == "Read", (label, tail)
     assert state()["asked"][-1]["account"] == str(target) and (target / "projects" / KEY / f"{sid_for(n)}.jsonl").read_text().startswith(OLD_LOG)
@@ -1662,5 +1665,108 @@ assert cleaned.exists() and proc.returncode == 1 and "Interrupted while firstmat
 write_fm_script()
 ok("SIGTERM during firstmate's switch tells that script to stop, waits for it and says where the run stopped")
 
+# ---------------------------------------------------------------- the two flags the organizer page uses: --skip-firstmate and --progress-file
+write_fm_script(); write_kit(); to = "paged"; account(to, "work")
+numbers = many(("w1:p1", {}), ("w1:p2", {"cwd": str(fm / "data")}), ("w1:p3", {"exit_mode": "no_prompt"}))
+named = [word for k in ("w1:p1", "w1:p2", "w1:p3") for word in ("--pane", f"{k}:{id8(numbers[k])}")]
+fm_clear()
+p = bulk_preview(*named, "--to", to, "--skip-firstmate")
+assert fm_calls() == [] and p["firstmate"] == [] and p["firstmate_note"] is None and p["confirm"].count(":") == 3, (p, fm_calls())
+assert rows(p)["w1:p2"]["action"] == "skip" and rows(p)["w1:p2"]["detail"] == "This pane belongs to firstmate, which switches its own sessions.", p["panes"]
+assert "--skip-firstmate" in bulk(*named, "--to", to, "--skip-firstmate", check=0).stdout.split("--execute")[0]
+ok("--skip-firstmate runs no firstmate script, lists a firstmate pane as skipped and keeps the flag in the line that runs it")
+progress = root / "progress.jsonl"
+r = bulk(*named, "--to", to, "--skip-firstmate", "--progress-file", str(progress), check=1); assert "--progress-file only applies" in r.stderr and not progress.exists() and poked() == []
+(root / "elsewhere").write_text("kept"); progress.symlink_to(root / "elsewhere")
+r = bulk("--json", *named, "--to", to, "--skip-firstmate", "--progress-file", str(progress), "--execute", "--confirm", p["confirm"], check=1)
+assert "could not be made as a new file" in r.stderr and (root / "elsewhere").read_text() == "kept" and poked() == [], r.stderr
+progress.unlink()
+ok("--progress-file is only for a run, and a path that exists, a link included, is refused before anything is typed")
+out = json.loads(bulk("--json", *named, "--to", to, "--skip-firstmate", "--progress-file", str(progress), "--execute", "--confirm", p["confirm"], check=1).stdout)
+events = [json.loads(line) for line in progress.read_text().splitlines()]
+assert stat.S_IMODE(progress.stat().st_mode) == 0o600 and fm_calls() == [], oct(progress.stat().st_mode)
+assert [(e["event"], e.get("pane_id") or (e.get("row") or {}).get("pane_id")) for e in events] == [
+    ("running", "w1:p1"), ("done", "w1:p1"), ("done", "w1:p2"), ("running", "w1:p3"), ("done", "w1:p3"), ("end", None)], events
+assert events[0]["record"] == Path(rows(out)["w1:p1"]["record"]).name and events[1]["row"]["state"] == "sent" and events[1]["row"]["resume"] == []
+assert [e["row"] for e in events if e["event"] == "done"] == out["panes"] and events[-1]["interrupted"] is False
+ok("--progress-file says when a pane's record exists, each pane's result as it ends, and the end")
+failed = events[4]["row"]
+assert failed["state"] == "needs_you" and failed["reason"] == "no_shell_prompt" and [step["where"] for step in failed["resume"]] == ["shell", "claude"], failed
+step, then = failed["resume"]
+assert step["copy"].startswith("CLAUDE_CONFIG_DIR=") and step["copy"].endswith(" claude") and step["say"].startswith("/exit was typed") and "w1:p" not in step["say"], step
+assert step["line"] in out["resume_lines"] and step["line"].startswith("Ordinary / work (w1:p3): ") and step["copy"] in step["line"]
+assert then["line"] is None and then["say"] == "Then, once Claude is up under account 'paged', type this into it." and then["copy"].startswith("Read ") and then["copy"] in step["line"], then
+assert None not in out["resume_lines"], out["resume_lines"]
+ok("a stopped pane's resume steps say in words what to do and hold each text to copy, behind the same line the terminal prints")
+to = "paged-kit"; there = account(to, "work")
+numbers = many(("w1:p1", {"on_prompt_write": {"path": str(there / "settings.json"), "text": "{broken"}}))  # the kit cannot be applied once the handoff is written
+p = bulk_preview("--pane", f"w1:p1:{id8(numbers['w1:p1'])}", "--to", to, "--skip-firstmate")
+out = json.loads(bulk("--json", "--pane", f"w1:p1:{id8(numbers['w1:p1'])}", "--to", to, "--skip-firstmate", "--execute", "--confirm", p["confirm"], check=1).stdout)
+step, = rows(out)["w1:p1"]["resume"]
+assert rows(out)["w1:p1"]["reason"] == "kit_not_applied" and typed() == [] and step["where"] == "file" and step["copy"].endswith(".md") and step["copy"] in step["line"], (out["panes"], step)
+ok("a session that stops before /exit says nothing was stopped and holds the path of its handoff to copy")
+to = "paged-asks"; account(to)
+numbers = many(("w1:p1", {"handoff": {"permission": True}}))
+named = ["--pane", f"w1:p1:{id8(numbers['w1:p1'])}", "--to", to, "--skip-firstmate"]
+p = bulk_preview(*named)
+asked = root / "asked.jsonl"
+r = bulk("--json", *named, "--progress-file", str(asked), "--execute", "--confirm", p["confirm"], check=1)
+assert "git -C /tmp/x status" in rows(json.loads(r.stdout))["w1:p1"]["note"], r.stdout
+assert "git -C /tmp/x" not in asked.read_text() + r.stderr, (asked.read_text(), r.stderr)
+done, = [json.loads(line)["row"] for line in asked.read_text().splitlines() if json.loads(line)["event"] == "done"]
+assert done["reason"] == "blocked" and done["note"] is None and done["detail"] == "The session is waiting for an answer to a dialog.", done
+ok("the command a permission prompt waits on goes to the terminal only: neither the progress file nor stderr beside it holds it")
+SECRET = "made-up-option-value-that-must-not-leave"
+options = ["claude", "--append-system-prompt", f"- {SECRET}", "--dangerously-skip-permissions", "--disallowedTools", "Bash", "--verbose", "--model", "opus"]
+to = "paged-values"; there = account(to)
+numbers = many(("w1:p1", {"exit_mode": "no_prompt", "argv": options}), ("w1:p2", {"refuse_start": True, "argv": options}),
+               ("w1:p3", {"limit_menu": True, "status": "blocked", "resume_mode": "blocked", "argv": options}),  # the copy way: resumed with its options
+               ("w1:p4", {"exit_mode": "no_prompt", "argv": ["claude", "--dangerously-skip-permissions", "--verbose"]}))  # flags only
+named = [word for k in ("w1:p1", "w1:p2", "w1:p3", "w1:p4") for word in ("--pane", f"{k}:{id8(numbers[k])}")] + ["--to", to, "--skip-firstmate"]
+p = bulk_preview(*named)
+assert SECRET not in json.dumps(p) and p["panes"][0]["launch_options"] == ["--append-system-prompt", "--dangerously-skip-permissions", "--disallowedTools", "--verbose", "--model"], p
+valued = root / "valued.jsonl"
+r = bulk("--json", *named, "--progress-file", str(valued), "--execute", "--confirm", p["confirm"], check=1)
+out = json.loads(r.stdout); found = rows(out)
+assert SECRET not in valued.read_text() + r.stderr, "no file and no log gets an option value"
+records = [Path(row["record"]).read_text() for row in out["panes"]]
+assert all(SECRET not in text for text in records), "nor does a run record"
+done = {row["pane_id"]: row for row in (json.loads(line).get("row") for line in valued.read_text().splitlines()) if row}
+step, then = done["w1:p1"]["resume"]
+assert step["copy"].endswith(" claude --verbose") and then["copy"].startswith("Read "), (step, then)
+assert "also started with --append-system-prompt, --disallowedTools, --model. Their values are not kept here" in step["say"] and "--model" in step["line"], step
+assert "--dangerously-skip-permissions" not in step["copy"] and "Left off this line until those are back: --dangerously-skip-permissions." in step["say"], step
+assert any(SECRET in line and "--dangerously-skip-permissions" in line for line in out["resume_lines"]), "the terminal still gets the whole line to type"
+alone = done["w1:p4"]["resume"][0]
+assert alone["copy"].endswith(" claude --dangerously-skip-permissions --verbose") and "Left off" not in alone["say"], alone
+assert done["w1:p2"]["reason"] == "herdr_error" and done["w1:p2"]["detail"] == "Herdr refused or failed a call.", done["w1:p2"]
+step, then = done["w1:p2"]["resume"]
+assert step["where"] == "shell" and "may not have been typed or submitted. Only if the pane shows a shell prompt without it, run this." in step["say"], step
+assert step["copy"].endswith(" claude --verbose") and "also started with --append-system-prompt" in step["say"] and then["where"] == "claude" and then["copy"].startswith("Read "), (step, then)
+resumed, = done["w1:p3"]["resume"]
+assert resumed["copy"].endswith(f"claude --resume {sid_for(numbers['w1:p3'])} --verbose") and "also started with --append-system-prompt, --disallowedTools, --model." in resumed["say"] and "Left off this line" in resumed["say"], resumed
+ok("a launch option's value reaches the terminal only: the progress file, the records and stderr hold the flags and the names, a Herdr refusal included")
+to = "paged-draft"; account(to)
+numbers = many(("w1:p1", {"composer": "a private draft", "exit_mode": "no_prompt"}))
+named = ["--pane", f"w1:p1:{id8(numbers['w1:p1'])}", "--to", to, "--skip-firstmate"]
+p = bulk_preview(*named)
+drafted = root / "drafted.jsonl"
+out = json.loads(bulk("--json", *named, "--progress-file", str(drafted), "--execute", "--confirm", p["confirm"], check=1).stdout)
+done, = [event["row"] for event in map(json.loads, drafted.read_text().splitlines()) if event["event"] == "done"]
+step = done["resume"][-1]
+assert done["draft_left"] is True and step["where"] == "file" and step["copy"] == done["record"] and step["line"] == out["resume_lines"][-1], (done, out["resume_lines"])
+assert "Its unsent draft was not put back." in step["say"] and "paste it after typing the resume message" in step["say"], step
+assert "a private draft" not in drafted.read_text(), "the draft stays in the run record"
+ok("a stopped pane whose draft was not put back has a step that says so, when to paste it and which file holds it, and never the draft")
+to = "paged-elsewhere"; there = account(to)
+numbers = many(("w1:p1", {"launch_mode": "silent", "then_runs_under": str(home / ".claude-elsewhere")}))
+named = ["--pane", f"w1:p1:{id8(numbers['w1:p1'])}", "--to", to, "--skip-firstmate"]
+p = bulk_preview(*named)
+paged = root / "elsewhere.jsonl"
+bulk("--json", *named, "--progress-file", str(paged), "--execute", "--confirm", p["confirm"], check=1)
+step, = [line["row"] for line in map(json.loads, paged.read_text().splitlines()) if line["event"] == "done"][0]["resume"]
+assert step["where"] == "claude" and step["copy"].startswith("Read ") and step["say"].startswith("A Claude in that pane now runs under another account"), step
+assert step["say"].endswith("type this into it."), step
+ok("the page's step for a Claude under another account after the send names it and offers the words")
 fm_script.unlink()
 print("ALL SWITCH-RESTART CHECKS PASSED")

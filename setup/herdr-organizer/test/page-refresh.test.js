@@ -37,12 +37,12 @@ const ordinary = () => ({
   'codex-credits': codexAnswer,
 });
 
-test('Refresh all: one press reads the sessions, the account map for the switch, every Claude account without the reuse window, and the Codex credits, once each', async () => {
+test('Refresh all: one press reads the sessions, the account map and the last run of the switch, every Claude account without the reuse window, and the Codex credits, once each', async () => {
   const lab = await contextPage(ordinary());
   const before = lab.calls.length;
   await lab.page.refreshAll();
   const made = lab.calls.slice(before).map((call) => call.action).sort();
-  assert.deepEqual(made, ['account-switch-accounts', 'codex-credits', 'context-gauge', 'leader-space', 'plan-usage'], 'one read of each, and nothing else');
+  assert.deepEqual(made, ['account-switch-accounts', 'account-switch-status', 'codex-credits', 'context-gauge', 'leader-space', 'plan-usage'], 'one read of each, and nothing else');
   assert.deepEqual(lab.asked('plan-usage')[0].params, { fresh: true }, 'the Claude read asks the vendor again instead of reusing a reading');
   assert.match(lab.section(), /alpha agent/, 'the session table is drawn');
 });
