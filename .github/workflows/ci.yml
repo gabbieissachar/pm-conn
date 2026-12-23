@@ -134,6 +134,9 @@ jobs:
           persist-credentials: false
       - run: ./build.sh
       # The app ends with 0 also when a check failed, so its own lines are the judge. A run that hangs is ended after 45 minutes and fails for want of its last line.
+      # A machine with no trackpad always shows its scroll bars. The checks measure the app as a MacBook draws it.
+      - name: Scroll bars that show while scrolling
+        run: defaults write -g AppleShowScrollBars -string WhenScrolling
       - name: The checks inside the app
         run: |
           log="$RUNNER_TEMP/ui.log"; start=$(date +%s)

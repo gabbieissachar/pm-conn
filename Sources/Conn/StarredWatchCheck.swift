@@ -62,9 +62,9 @@ enum StarredWatchCheck {
         let withAgent = model.stars.order.filter { model.agent(forSession: $0) != nil }
         report("a star an agent runs is not offered again (the sidebar places it)", !withAgent.isEmpty && withAgent.allSatisfy { c in !offered.contains { $0.conv == c } }, "withAgent=\(withAgent.count)")
         report("the Cmd+K query finds it by a part of its name, by the word starred, and not by another word",
-               StarredChoices.matching(offered, query: "family").map(\.conv) == [craft] && StarredChoices.matching(offered, query: "STARRED").count == offered.count
+               StarredChoices.matching(offered, query: "garden").map(\.conv) == [craft] && StarredChoices.matching(offered, query: "STARRED").count == offered.count
                    && StarredChoices.matching(offered, query: "no such session").isEmpty,
-               "family=\(StarredChoices.matching(offered, query: "family").count) starred=\(StarredChoices.matching(offered, query: "starred").count)")
+               "garden=\(StarredChoices.matching(offered, query: "garden").count) starred=\(StarredChoices.matching(offered, query: "starred").count)")
 
         // Placing it in Watch: the column rule, as for an agent. Its column says what it is and that no agent runs it (WatchView's header).
         model.watch.forgetEverything()
