@@ -98,14 +98,17 @@ public struct LiveIndex: Decodable, Equatable {
         public let reopened: Bool
         /// The agent's state in the pane record (`pane.status`): what another machine last said, for its conversations' rows.
         public let paneStatus: String?
+        /// What the session runs (`runs_on`), for the message bar's chip (`SessionChip`); nil when the build read nothing.
+        public let runsOn: RunsOn?
         /// The same `where` as `folder`, as the message bar reads it (slice Q7): "worker copy" for a worker's copy of a project, empty when it says nothing.
         public var place: String { folder ?? "" }
 
-        enum CodingKeys: String, CodingKey { case id, ids, object, stamp, pane, turns, needs, last, newest, machine, home, folder = "where", reopened }
-        public init(id: String, ids: [String] = [], object: String, stamp: String, pane: String? = nil, paneLive: Bool = true, turns: Int = 0, needs: Int = 0, last: Double = 0, newest: Newest? = nil, machine: String? = nil, home: String? = nil, folder: String? = nil, herdr: String? = nil, reopened: Bool = false, paneStatus: String? = nil) {
+        enum CodingKeys: String, CodingKey { case id, ids, object, stamp, pane, turns, needs, last, newest, machine, home, folder = "where", reopened, runsOn = "runs_on" }
+        public init(id: String, ids: [String] = [], object: String, stamp: String, pane: String? = nil, paneLive: Bool = true, turns: Int = 0, needs: Int = 0, last: Double = 0, newest: Newest? = nil, machine: String? = nil, home: String? = nil, folder: String? = nil, herdr: String? = nil, reopened: Bool = false, paneStatus: String? = nil, runsOn: RunsOn? = nil) {
             self.machine = machine.flatMap { ObjectPath.validMachine($0) ? $0 : nil }
             self.id = id; self.ids = ids; self.object = object; self.stamp = stamp; self.pane = pane; self.paneLive = paneLive; self.turns = turns; self.needs = needs; self.last = last; self.newest = newest
             self.home = home; self.folder = folder; self.herdr = herdr; self.reopened = reopened; self.paneStatus = paneStatus
+            self.runsOn = runsOn
         }
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -123,6 +126,7 @@ public struct LiveIndex: Decodable, Equatable {
             home = (try? c.decode(LooseString.self, forKey: .home))?.value
             folder = (try? c.decode(LooseString.self, forKey: .folder))?.value
             reopened = (try? c.decode(LooseBool.self, forKey: .reopened))?.value ?? false
+            runsOn = try? c.decode(RunsOn.self, forKey: .runsOn)
             turns = (try? c.decode(Int.self, forKey: .turns)) ?? 0
             needs = (try? c.decode(Int.self, forKey: .needs)) ?? 0
             last = (try? c.decode(Double.self, forKey: .last)) ?? 0
@@ -531,8 +535,8 @@ public struct LiveConversation: Equatable, Sendable {
 
     /// Decodes an object. A turn that does not decode is left out; a file that is not a conversation object throws. `machine` is the linked
     /// machine the conversation lives on, from its list entry: the object does not say. This is the one door another machine's object comes in
-    /// by, so it is cleaned here: it keeps only the files whose id carries that machine (any other would be opened as this Mac's), and none of
-    /// its answer sheet's fields, which this reader does not act on for another machine.
+    /// by, so it is cleaned here: it keeps only the files whose id carries that machine (any other would be opened as this Mac's). Its answer
+    /// sheet's fields are data about its own conversation and are kept: the sheet itself is read from that machine (`AnswerSheetModel`).
     public static func decode(_ data: Data, machine: String? = nil) throws -> LiveConversation {
         let o: Object
         do { o = try JSONDecoder().decode(Object.self, from: data) } catch { throw DecodeError.notAnObject }
@@ -553,7 +557,6 @@ public struct LiveConversation: Equatable, Sendable {
             for (id, t) in l.tasks?.value ?? [:] { tasks[id] = Leader.Task(title: t.value?.title?.value ?? "", state: t.value?.state?.value ?? "", more: max(0, t.value?.more?.value ?? 0)) }
             leader = Leader(dir: l.dir?.value ?? "", board: l.board?.value ?? "", tasks: tasks)
         }
-        let own = machine == nil
         var turns: [Turn] = []
         turns.reserveCapacity(raw.count)
         for (i, l) in raw.enumerated() {
@@ -567,14 +570,14 @@ public struct LiveConversation: Equatable, Sendable {
             var turn = Turn(uid: (e.uid?.isEmpty == false ? e.uid! : "turn-\(from + i)"), who: e.label ?? "You", at: e.at, message: e.input ?? "", reply: e.reply ?? "",
                               replyAt: e.reply_at, notes: e.narration ?? [], steps: steps, tools: max(0, e.tools?.value ?? 0), replyWords: e.reply_words?.value, verdict: e.verdict?.value ?? "",
                               askState: e.ask_state ?? "", quietBy: e.quiet_by?.value ?? "", settledBy: e.settled_by?.value ?? "", answeredBelow: e.answered_below?.value ?? false,
-                              typedAsk: own && e.typed != nil, reminds: !(e.reminder_lines?.value ?? []).isEmpty, stopped: e.stopped?.value ?? false,
+                              typedAsk: e.typed != nil, reminds: !(e.reminder_lines?.value ?? []).isEmpty, stopped: e.stopped?.value ?? false,
                               source: e.source?.value ?? "", kind: e.kind?.value ?? "", absorbed: e.absorbed?.value ?? false, folded: e.folded?.value ?? false, repeated: e.`repeat`?.value ?? false, askLines: (e.ask_lines?.value ?? []).compactMap(\.value).filter { $0 >= 0 },
-                              sheet: own ? e.sheet?.value ?? "" : "",
-                              sheetCards: (own ? e.sheet_cards?.value ?? [] : []).compactMap { $0.value }.compactMap { c in
+                              sheet: e.sheet?.value ?? "",
+                              sheetCards: (e.sheet_cards?.value ?? []).compactMap { $0.value }.compactMap { c in
                                   guard let k = c.key?.value, !k.isEmpty else { return nil }
                                   return SheetCard(key: k, question: c.q?.value ?? "", recommended: c.rec?.value ?? "")
                               },
-                              sheetCount: own ? max(0, e.sheet_count?.value ?? 0) : 0,
+                              sheetCount: max(0, e.sheet_count?.value ?? 0),
                               keyLinks: (e.key_links?.value ?? [:]).compactMapValues { $0.value.isEmpty ? nil : $0.value },
                               tags: (e.tags?.value ?? []).compactMap { $0.value }.map { TaskTag(id: $0.id, title: leader?.tasks[$0.id]?.title ?? "", reasons: $0.reasons) },
                               tagRow: e.tag_row?.value ?? "", mark: e.mk?.value ?? "",

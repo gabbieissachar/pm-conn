@@ -1,7 +1,8 @@
 // `--ui-check` steps for another machine's conversation in the native reader (multi-machine slices X1 and X2, README "The native reader", *Other
 // machines' conversations*). Everything runs in this process on made-up conversations in a temporary folder (`FakeReaderData`, the far conversations
 // and one of this machine's with the same words). The star goes to a recording stand-in writer, the marks to stand-in stores, the files come from
-// a stand-in and the bar sends to a recording stand-in sender: no reader route, no pane, no other machine and no network is ever reached.
+// a stand-in, and the bar and the far answer sheet send to a recording stand-in sender: no reader route, no pane, no other machine and no network is
+// ever reached.
 //   CONN_UI_CHECK_ONLY=native-reader-machines CONN_TEST_DEFAULTS=<id> ./run.sh --fixture --native-reader --ui-check     these steps alone
 //   CONN_UI_CHECK_SHOT_DIR=<folder>                                                                                      pictures, light and dark, wide and 300 pt
 import SwiftUI
@@ -67,7 +68,7 @@ enum NativeReaderMachinesCheck {
 
     /// The links in the text that would act on this Mac: a file, or a button for a mark, the bar or a sheet.
     private static func acting(_ controller: ReaderController) -> [String] {
-        let prefixes = ["conn-reader:file"] + ["pin", "hide", "queue", "reply", "sheet"].map { "conn-reader:turn?a=\($0)" }
+        let prefixes = ["conn-reader:file"] + ["pin", "hide", "queue", "reply", "sheet", "flag-sheet"].map { "conn-reader:turn?a=\($0)" }
         var out: [String] = []
         let storage = controller.storage
         storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { v, _, _ in
@@ -132,9 +133,9 @@ enum NativeReaderMachinesCheck {
                upRow.hasPrefix("lab-1 \u{00B7} Working \u{00B7} far-review") && downRow.hasPrefix("lab-2 \u{00B7} unknown since "), "up=\(upRow) down=\(downRow)")
         let farLinks = acting(c), farFiles = farLinks.filter { $0.hasPrefix("conn-reader:file") }
         let listed = [FX.farPath, FX.farDataPath].map(ReaderController.fileLink(forPath:))
-        report("native reader machines: a far turn has Pin, Hide, Queue and Reply, no answer sheet button, and links only the files it lists",
-               ["pin", "hide", "queue", "reply"].allSatisfy { name in farLinks.contains { $0.contains("a=\(name)") } } && !farLinks.contains { $0.contains("a=sheet") }
-               && !farFiles.isEmpty && farFiles.allSatisfy(listed.contains), "acting=\(farLinks)")
+        report("native reader machines: a far turn has Pin, Hide, Queue and Reply, its answer sheet button and no Sheet mark, and links only the files it lists",
+               ["pin", "hide", "queue", "reply", "sheet"].allSatisfy { name in farLinks.contains { $0.contains("a=\(name)") } }
+               && !farLinks.contains { $0.contains("a=flag-sheet") } && !farFiles.isEmpty && farFiles.allSatisfy(listed.contains), "acting=\(farLinks)")
         await shot(model, "native-reader-machines-far-light.png")
 
         // 3. The bar says where it sends and sends there; the star and the pin are kept on that machine.
@@ -179,6 +180,35 @@ enum NativeReaderMachinesCheck {
         bar.dismissResult()
         bar.text = ""
         bar.holdSeconds = SendHold.defaultSeconds
+
+        // 3c. That machine's answer sheet: opened from its reply, and its answers sent to that conversation on that machine.
+        let sheet = reader.answerSheet, sheetLink = "conn-reader:turn?a=sheet&v=\(FX.farSheetID())"
+        var pressed = false
+        if let at = c.offset(ofLink: sheetLink, inTurn: FX.uid(FX.farSession, 1)) { pressed = c.activate(link: sheetLink, atOffset: at) }
+        _ = await until(wait, 10) { sheet.phase == .ready }
+        sheet.pick("A1", "yes")
+        let goes = sheet.why?.text ?? "none", line = sheet.message
+        report("native reader machines: that machine's answer sheet opens and names the machine its answers go to",
+               pressed && sheet.current?.machine == FX.farUpMachine && sheet.meta.hasPrefix("lab-1 \u{00B7} far-review") && sheet.canSend
+               && goes == "Send goes straight to far-review in Herdr on lab-1.", "pressed=\(pressed) phase=\(sheet.phase) meta=\(sheet.meta) why=\(goes)")
+        await wait(0.4)
+        await shot(model, "native-reader-machines-sheet-light.png")
+        model.appearance = .dark; await wait(0.8)
+        await shot(model, "native-reader-machines-sheet-dark.png")
+        model.appearance = .light; await wait(0.6)
+        await sender.answerFar { _ in .answered(SentInfo(label: "far-review", agent: "working", delivery: .delivered), already: false, at: nil) }
+        let before = await sender.farCalls.count
+        sheet.send()
+        _ = await until(wait, 10) { !sheet.isSending }
+        let answered = await sender.farCalls, localSends = await sender.calls.count
+        report("native reader machines: the sheet's answers go to that conversation on that machine, once",
+               answered.count == before + 1 && answered.last?.machine == FX.farUpMachine && answered.last?.session == FX.farSession && answered.last?.text == line
+               && localSends == 0 && !sheet.canSend && sheet.sendLabel == "Sent",
+               "calls=\(answered.count - before) local=\(localSends) label=\(sheet.sendLabel) why=\(sheet.why?.text ?? "none")")
+        await shot(model, "native-reader-machines-sheet-sent-light.png")
+        sheet.clear()
+        sheet.close()
+        await wait(0.4)
 
         // 4. A step's output is read from that machine's file.
         reader.openStep(0, atTurn: c.uids.firstIndex(of: FX.uid(FX.farSession, 0)) ?? 0)

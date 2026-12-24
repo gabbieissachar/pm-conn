@@ -73,6 +73,15 @@ final class FakeReaderServer: @unchecked Sendable {
     /// 64 lowercase hex characters from the system's random numbers: one per start of the fake, as the reader makes one per start.
     static func newToken() -> String { (0..<32).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined() }
 
+    /// The list a caller without the machines header gets: no `sheets` entry of another machine's conversation.
+    static func withoutFarSheets(_ data: Data) -> Data {
+        guard var index = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let sheets = index["sheets"] as? [String: [String: Any]] else { return data }
+        let own = sheets.filter { ($0.value["object"] as? String)?.hasPrefix("m/") != true }
+        if own.count == sheets.count { return data }
+        index["sheets"] = own
+        return (try? JSONSerialization.data(withJSONObject: index)) ?? data
+    }
+
     static func start(folder: URL) async throws -> FakeReaderServer {
         let s = FakeReaderServer(folder: folder)
         try await s.listen()
@@ -254,9 +263,14 @@ final class FakeReaderServer: @unchecked Sendable {
             let rel = String(path.dropFirst(Self.livePath.count))
             if rel == "index.json", let to = _indexRedirect { return (302, ["Location: \(to)"], Data()) }
             guard tokenOK, !_refuseObjects else { return text(403, "Missing or invalid token") }
-            guard rel.range(of: "^(index|[sna]/[A-Za-z0-9_-]{1,64}|m/[a-z][a-z0-9-]{0,15}/s/[A-Za-z0-9_-]{1,64})\\.json$", options: .regularExpression) != nil,
-                  let data = try? Data(contentsOf: folder.appendingPathComponent(rel)) else { return text(404, "Not found") }
+            guard rel.range(of: "^(index|[sna]/[A-Za-z0-9_-]{1,64}|m/[a-z][a-z0-9-]{0,15}/[sa]/[A-Za-z0-9_-]{1,64})\\.json$", options: .regularExpression) != nil,
+                  var data = try? Data(contentsOf: folder.appendingPathComponent(rel)) else { return text(404, "Not found") }
             let far = rel.hasPrefix("m/")
+            // Like the reader: another machine's answer sheets are listed and served only to a caller that says it reads `machine`.
+            if headers["x-transcript-reader-machines"] != "1" {
+                if far && rel.split(separator: "/").dropFirst(2).first == "a" { return text(404, "Not found") }
+                if rel == "index.json" { data = Self.withoutFarSheets(data) }
+            }
             if far && _holdFar { return (-2, [], Data()) }
             return (200, ["Content-Type: application/json; charset=utf-8"] + (far && _keptFar ? ["X-Peer-Cached: 1797000000000"] : []), data)
         }

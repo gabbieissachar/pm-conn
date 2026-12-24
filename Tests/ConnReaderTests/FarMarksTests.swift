@@ -86,9 +86,9 @@ final class SlowStars: MarksBackend, @unchecked Sendable {
 
     // MARK: The buttons that came with the Sheet work
 
-    /// The Sheet button's marks are this Mac's, so a far reply has no such button, while the same reply in a conversation of this Mac has it.
+    /// The Sheet mark is kept on this Mac, so a far reply has no such button, while the same reply in a conversation of this Mac has it.
     /// "Comment on this" only points the bar, as Reply does, so it works on a far reply and the message goes to that conversation.
-    @Test func aFarReplyHasNoSheetButtonAndItsCommentGoesToItsOwnConversation() async throws {
+    @Test func aFarReplyHasNoSheetMarkAndItsCommentGoesToItsOwnConversation() async throws {
         let sheet = "conn-reader:turn?a=\(SheetFix.action)"
         let r = try await rig(Self.localID)
         let sender = FixtureSender()
@@ -123,9 +123,9 @@ final class SlowStars: MarksBackend, @unchecked Sendable {
         let turns = r.model.controller.uids.compactMap { r.model.turn($0) }
         #expect(!turns.isEmpty)
         #expect(turns.allSatisfy { $0.machine == FX.farUpMachine })
-        for action in [SheetFix.action, "sheet"] {
-            #expect(turns.allSatisfy { r.model.controller.linkCount(prefix: "conn-reader:turn?a=\(action)", inTurn: $0.uid) == 0 }, "\(action)")
-        }
+        #expect(turns.allSatisfy { r.model.controller.linkCount(prefix: "conn-reader:turn?a=\(SheetFix.action)", inTurn: $0.uid) == 0 }, "no Sheet mark")
+        // The answer sheet's button is on the one reply that has a sheet.
+        #expect(turns.filter { r.model.controller.linkCount(prefix: "conn-reader:turn?a=sheet", inTurn: $0.uid) > 0 }.map(\.uid) == [uid(FX.farSession, 1)])
     }
 
     // MARK: A new mark
@@ -416,7 +416,8 @@ final class SlowStars: MarksBackend, @unchecked Sendable {
         #expect(header("GET", "/stars") == ["1"] && header("POST", "/stars") == ["1"])
         #expect(header("GET", "/reply-queue") == [nil] && header("POST", "/reply-queue") == [nil])
         #expect(header("GET", "m/\(FX.farUpMachine)/s/\(FX.farSession).json") == ["1"])
-        #expect(header("GET", "s/\(Self.localID).json").filter { $0 != nil }.isEmpty && header("GET", "index.json") == [nil])
+        // The list is asked as a caller that reads machines too: that is what lists another machine's answer sheets. A file of this Mac is not.
+        #expect(header("GET", "s/\(Self.localID).json").filter { $0 != nil }.isEmpty && header("GET", "index.json") == ["1"])
     }
 
     @Test func aListReadWithAQueryIsStillThatList() {

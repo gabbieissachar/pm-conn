@@ -56,11 +56,12 @@ public enum ReaderSourceError: Error, Equatable {
 
 enum ObjectPath {
     /// Only `<one letter or word>/<name>.json` with plain characters: an index can never send a read elsewhere. One more shape is taken, the
-    /// object of another machine's conversation, `m/<machine>/s/<name>.json` (the reader's own rule, `PEER_OBJECT_RE` in api.js). Nothing else.
+    /// object of another machine's conversation, `m/<machine>/s/<name>.json`, or its answer sheet, `m/<machine>/a/<name>.json` (the reader's
+    /// own rules, `PEER_OBJECT_RE` and `PEER_SHEET_RE` in api.js). Nothing else.
     static func valid(_ p: String) -> Bool {
         guard !p.contains("..") else { return false }
         if p.range(of: "^[a-z]{1,8}/[A-Za-z0-9._-]{1,128}\\.json\\z", options: .regularExpression) != nil { return true }
-        return p.range(of: "^m/[a-z][a-z0-9-]{0,15}/s/[A-Za-z0-9_-]{1,64}\\.json\\z", options: .regularExpression) != nil
+        return p.range(of: "^m/[a-z][a-z0-9-]{0,15}/[sa]/[A-Za-z0-9_-]{1,64}\\.json\\z", options: .regularExpression) != nil
     }
 
     /// A machine's id as the reader writes it: a lowercase letter, then up to 15 lowercase letters, digits or hyphens.
@@ -130,14 +131,18 @@ public struct HTTPReaderSource: ReaderSource {
 
     func get(_ rel: String) async throws -> Data { try await connection.get(rel) }
 
-    public func index() async throws -> LiveIndex { try JSONDecoder().decode(LiveIndex.self, from: try await get("index.json")) }
+    /// The list is asked for as a caller that reads `machine`, so it names other machines' answer sheets too, each under `m/<machine>/a/`.
+    public func index() async throws -> LiveIndex {
+        let data = try await connection.getNoting(try connection.absolute("index.json"), machines: true).data
+        return try JSONDecoder().decode(LiveIndex.self, from: data)
+    }
 
     public func object(_ path: String) async throws -> Data { try await object(noting: path).data }
 
     public func object(noting path: String) async throws -> (data: Data, keptCopy: Bool) {
         guard ObjectPath.valid(path) else { throw ReaderSourceError.badPath(path) }
-        // Another machine's conversation is asked for as a caller that reads `machine`, so it lists its files, each with that machine in its
-        // id. The list and this Mac's own objects are not: the list asked that way would bring other machines' answer sheets.
+        // Another machine's object is asked for as a caller that reads `machine`, so it lists its files, each with that machine in its id, and
+        // its answer sheet. This Mac's own objects are asked for as before.
         return try await connection.getNoting(try connection.absolute(path), machines: ObjectPath.machine(of: path) != nil)
     }
 

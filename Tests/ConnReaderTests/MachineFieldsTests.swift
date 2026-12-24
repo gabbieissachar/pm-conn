@@ -9,13 +9,13 @@ import Foundation
     func decode(_ o: Any) throws -> LiveIndex { try JSONDecoder().decode(LiveIndex.self, from: json(o)) }
 
     @Test func theObjectRuleTakesOneMoreShapeAndNothingElse() {
-        for good in ["s/a.json", "n/a.json", "m/sigma/s/a.json", "m/s1-x/s/ABC_def-9.json", "m/\(String(repeating: "a", count: 16))/s/\(String(repeating: "x", count: 64)).json"] {
+        for good in ["s/a.json", "n/a.json", "m/sigma/s/a.json", "m/sigma/a/a.json", "m/s1-x/s/ABC_def-9.json", "m/\(String(repeating: "a", count: 16))/s/\(String(repeating: "x", count: 64)).json"] {
             #expect(ObjectPath.valid(good), "\(good)")
         }
         let bad = ["m/sigma/n/a.json", "m/Sigma/s/a.json", "m/sigma/x/s/a.json", "m/sigma/s/../a.json", "m/sigma/s/s/a.json", "http://x/s/a.json", "m//s/a.json",
                    "m/1sigma/s/a.json", "m/-sigma/s/a.json", "m/sigma_1/s/a.json", "m/sigma.1/s/a.json", "m/\(String(repeating: "a", count: 17))/s/a.json",
                    "m/sigma/s/\(String(repeating: "x", count: 65)).json", "m/sigma/s/.json", "m/sigma/s/a.b.json", "m/sigma/s/a.json.enc", "m/sigma/s/a.html",
-                   "m/sigma/s/a.json\n", "m/sigma/index.json", "m/sigma", "m/", "/m/sigma/s/a.json", "m/sigma/s/a%2f.json", "m/sigma/a/a.json", "m/sigma/s/a/b.json"]
+                   "m/sigma/s/a.json\n", "m/sigma/index.json", "m/sigma", "m/", "/m/sigma/s/a.json", "m/sigma/s/a%2f.json", "m/sigma/t/a.json", "m/sigma/sa/a.json", "m/sigma/s/a/b.json"]
         for b in bad { #expect(!ObjectPath.valid(b), "\(b.debugDescription)") }
     }
 

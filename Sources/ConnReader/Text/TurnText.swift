@@ -210,7 +210,8 @@ public enum TurnTextMaker {
     /// also raised it to `l2c-9`, with `+q3b`; where those met the number stayed `l2c-9` and every id is kept. A far turn's buttons and file links
     /// (multi-machine slice X2, part C) added `+x2c`: a far turn cached before it has neither.
     /// Q9 (the Sheet button) added `+q9`; where it met those the number stayed `l2c-9`.
-    public static let version = "l2c-9+c5+d1+c3+q2+q3+q10+q8+q6+q3b+q9+x2c"
+    /// A far turn's answer sheet button and typed-ask cards (slice X2, part D) added `+x2d`.
+    public static let version = "l2c-9+c5+d1+c3+q2+q3+q10+q8+q6+q3b+q9+x2c+x2d"
 
     static let body = FontKey(size: PageTokens.Size.body)
     /// The line of small type under and between the page's parts: the time, the Reply line, a fold's line end (the page's `.who`, 12).

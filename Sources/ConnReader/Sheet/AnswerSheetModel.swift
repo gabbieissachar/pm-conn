@@ -4,6 +4,9 @@
 // `tr-q:<session>:<time>` (not the bar's: see `picksStore`). Nothing is asked of the sender while there is none (the writes setting is off) or the gate refuses, never for
 // an empty line, never twice at once, and the same text for the same sheet is never sent twice (`SendOnce`). A send is made once: one that did not go keeps the
 // picks and turns Send back on; one that may have gone is named, keeps the picks, and keeps Send off for exactly that text. Nothing here logs a line.
+//
+// Another machine's sheet (multi-machine slice X2, part D) is read from that machine only and sends to that conversation only, with part B's far send and its
+// kept send ids. The machine and the session are the list's, never the sheet file's, and they are fixed when Send is pressed. It has no other way out.
 import SwiftUI
 import Combine
 
@@ -55,6 +58,8 @@ import Combine
     @Published public private(set) var ownOpen: Set<String> = []
     @Published private var rawOwn: [String: String] = [:]
     @Published public private(set) var result: Notice?
+    /// The sheet `result` is about, so it is not said under another one.
+    private var resultSheet: String?
     /// The "Original reply" panel is open, and the "What this is about" sections the person opened (kept across sheets, as the page keeps them for the tab).
     @Published public var replyOpen = false
     @Published public var contextOpen: Set<String> = []
@@ -62,9 +67,14 @@ import Combine
     @Published private var once = SendOnce()
 
     private var conversation: String?
+    /// The list entry of the conversation the sheet was opened for: its machine and id are where its answers go.
     private var entry: LiveIndex.Entry?
+    /// The copy on screen is one the reader's node kept from before.
+    @Published public private(set) var isKeptCopy = false
     private var indexSheets: [String: LiveIndex.SheetEntry] = [:]
     private var loadedStamp: String?
+    /// The stamp a rebuild is being read at: a slow read of another machine's sheet is not started again at every look.
+    private var readingStamp: String?
     private var generation = 0
     private var loading: Task<Void, Never>?
     private var pointerText = ""
@@ -113,11 +123,12 @@ import Combine
     public func open(_ id: String) {
         guard let host, let e = host.sheetEntry else { return }
         watchBar()
-        let sameConversation = conversation == e.id && !sheets.isEmpty
+        let sameConversation = conversation == e.id && entry?.machine == e.machine && !sheets.isEmpty
         conversation = e.id; entry = e
         openID = id
         result = nil; ownOpen = []; rawOwn = [:]
         generation += 1
+        readingStamp = nil  // the read that stamp was for is dropped now
         // The sheets already read for this conversation are good while the index still names the stamp they were read at.
         if sameConversation, let found = find(id), indexSheets[e.id]?.stamp == loadedStamp { show(found); phase = .ready; return }
         if sameConversation, let found = find(id) { show(found); phase = .ready } else { current = nil; phase = .loading }
@@ -134,9 +145,24 @@ import Combine
         generation += 1
         loading?.cancel(); loading = nil
         phase = .closed
-        openID = nil; current = nil; sheets = []; conversation = nil; entry = nil; loadedStamp = nil
+        openID = nil; current = nil; sheets = []; conversation = nil; entry = nil; loadedStamp = nil; readingStamp = nil; isKeptCopy = false
         picks = [:]; ownOpen = []; rawOwn = [:]; result = nil; replyOpen = false
         cancelTimers()
+    }
+
+    /// The conversation on screen changed. A sheet of another machine stays only while the screen shows that machine's conversation with that id (a `/clear`
+    /// there gives a new one), and a sheet of this Mac closes when its conversation is on another machine now.
+    func noteEntry(_ now: LiveIndex.Entry?) {
+        guard phase != .closed, let was = entry else { return }
+        if let machine = was.machine { if now?.machine == machine && now?.id == was.id { return } }
+        else if now?.machine == nil { return }
+        close()
+    }
+
+    /// Where a conversation's sheet is read from: another machine's only from its own `m/<machine>/a/<id>.json`, this Mac's never from under `m/`.
+    static func isPlace(_ object: String, of e: LiveIndex.Entry) -> Bool {
+        if let machine = e.machine { return object == "m/\(machine)/a/\(e.id).json" }
+        return !object.hasPrefix("m/")
     }
 
     /// Another of the conversation's sheets (the picker).
@@ -178,39 +204,58 @@ import Combine
         if phase != .closed { watchBar(); objectWillChange.send() }
         guard phase != .closed, phase != .loading, let c = conversation else { return }
         let stamp = index.sheets[c]?.stamp
-        guard stamp != loadedStamp else { return }
+        // A copy the reader's node kept can carry the stamp of its machine's newest list: it is read again while that machine answers, as the page does.
+        let again = isKeptCopy && FarRules.isUp(entry?.machine, in: index.machines)
+        guard stamp != loadedStamp || again, stamp == nil || stamp != readingStamp else { return }
+        readingStamp = stamp
         generation += 1
         let gen = generation
         loading = Task { await self.load(gen) }
     }
 
     private func load(_ gen: Int) async {
-        guard let host, let c = conversation, openID != nil else { return }
+        guard let host, let c = conversation, let of = entry, openID != nil else { return }
+        defer { if gen == generation { readingStamp = nil } }
         let source = host.sheetSource
         var listed = indexSheets[c]
-        if listed == nil {
-            // No index has been read since the sheet was asked for (a fixture, a test): read it now.
+        if listed.map({ !Self.isPlace($0.object, of: of) }) ?? true {
+            // No index has been read since the sheet was asked for (a fixture, a test), or the one held is from before the conversation moved: read it now.
             if let index = try? await source.index() { indexSheets = index.sheets; listed = index.sheets[c] }
         }
         guard gen == generation, phase != .closed else { return }
         guard let listed else {
             sheets = []; current = nil; loadedStamp = nil
-            phase = .missing("This conversation has no answer sheet: no reply of it asks for keyed answers.")
+            phase = .missing(of.machine.map { "\(machineName($0)) lists no answer sheet for this conversation. If its copy of the node is older than this one, copy it again." }
+                             ?? "This conversation has no answer sheet: no reply of it asks for keyed answers.")
+            return
+        }
+        guard Self.isPlace(listed.object, of: of) else {
+            sheets = []; current = nil; loadedStamp = nil
+            phase = .missing("The list names this conversation's answer sheet in another place, so it is not opened.")
             return
         }
         let loaded: [AnswerSheet]
+        let kept: Bool
         do {
-            let data = try await source.object(listed.object)
+            let read = try await source.object(noting: listed.object)
+            let data = read.data
+            kept = read.keptCopy
             loaded = try await Task.detached(priority: .userInitiated) { try AnswerSheet.decodeAll(data) }.value
         } catch {
             guard gen == generation, phase != .closed else { return }
             // A sheet already on screen stays; the next index with a new stamp reads again.
-            if current == nil { phase = .failed("The answer sheet could not be read (\(error is AnswerSheet.DecodeError ? "not an answer sheet file" : ReaderModel.describe(error))).") }
+            if current == nil { phase = .failed(unreadWords(of, error)) }
             return
         }
         guard gen == generation, phase != .closed, let id = openID else { return }   // the sheet that is open now: the picker may have moved on while this was read
         loadedStamp = listed.stamp
-        sheets = loaded.sorted { ($0.at, $0.id) > ($1.at, $1.id) }
+        isKeptCopy = kept
+        // Another machine's answers go to the conversation the sheet was read for, on that machine, whatever the file says.
+        sheets = loaded.map { q in
+            guard let machine = of.machine else { return q }
+            var q = q; q.machine = machine; q.session = of.id
+            return q
+        }.sorted { ($0.at, $0.id) > ($1.at, $1.id) }
         guard let found = id.isEmpty ? sheets.first : find(id) else {
             current = nil
             phase = .missing("This answer sheet is not in its conversation's copy any more.")
@@ -219,6 +264,13 @@ import Combine
         // A rebuild of the sheet on screen keeps what is in the boxes and the picks.
         if current?.storeKey == found.storeKey { current = found; pointerText = SheetRules.pointer(found, now: Date(clockTime: clock.now())); openID = found.id } else { show(found) }
         phase = .ready
+    }
+
+    private func machineName(_ machine: String) -> String { FarRules.label(of: machine, in: bar?.machines ?? []) }
+
+    private func unreadWords(_ of: LiveIndex.Entry, _ error: Error) -> String {
+        if let machine = of.machine, let why = FarRules.trouble(machine, in: bar?.machines ?? []) { return "\(why). The answer sheet cannot be read until it answers." }
+        return "The answer sheet could not be read (\(error is AnswerSheet.DecodeError ? "not an answer sheet file" : ReaderModel.describe(error)))."
     }
 
     // MARK: What the sheet knows
@@ -233,9 +285,26 @@ import Combine
     public var isFinished: Bool { current.map { SheetRules.isAnswered($0, reopened: reopened) } ?? false }
 
     /// The line Send types, exactly (pointer, answers); empty with nothing picked.
-    public var message: String { current.map { SheetRules.messageOf($0, picks, pointer: pointerText, reopened: reopened) } ?? "" }
+    public var message: String {
+        guard let q = current else { return "" }
+        return keptTry(q)?.text ?? SheetRules.messageOf(q, picks, pointer: pointerText, reopened: reopened)
+    }
     /// The part of it before the answers, for the dock to dim.
-    public var pointer: String { message.isEmpty ? "" : pointerText }
+    public var pointer: String {
+        let line = message, answers = answers
+        if line.isEmpty { return "" }
+        return line.hasSuffix(answers) ? String(line.dropLast(answers.count)) : pointerText
+    }
+
+    /// What a sheet's kept send is found by: the sheet (its machine, its conversation and the reply's time) and the answers. None of it is worded, so it
+    /// stays when the line's opening reads another way: on a later day, in another time zone, or after that machine compacted the session.
+    private func sheetKey(_ q: AnswerSheet) -> String { "\(q.storeKey)\n\(SheetRules.answerLine(q, picks, reopened: reopened))" }
+
+    /// A try of these answers to another machine's conversation that may be in the far pane. Its words go again as they went, under its id.
+    private func keptTry(_ q: AnswerSheet) -> KeptSends.Entry? {
+        guard q.machine != nil, let bar else { return nil }
+        return bar.hold.keptSends(in: bar.drafts.storage).find(sheet: sheetKey(q))
+    }
     public var answers: String { current.map { SheetRules.answerLine($0, picks, reopened: reopened) } ?? "" }
     public var countText: String { current.map { SheetRules.countText($0, picks, reopened: reopened) } ?? "" }
 
@@ -246,17 +315,22 @@ import Combine
         return keys.isEmpty ? "No open card with a recommended choice is left to fill" : "Fill \(SheetRules.listKeys(keys)) with the recommended choice"
     }
 
+    /// Whose sheet it is: the agent's name, after its machine's when that is not this Mac.
+    private func who(_ q: AnswerSheet) -> String {
+        let pane = entry?.pane ?? String(q.session.prefix(8))
+        return q.machine.map { "\(machineName($0)) \u{00B7} \(pane)" } ?? pane
+    }
+
     /// The line under the title: the agent's name and when the reply was asked.
     public var meta: String {
         guard let q = current else { return "" }
-        return "\(entry?.pane ?? String(q.session.prefix(8))) \u{00B7} asked \(BarPointer.when(q.at))"
+        return "\(who(q)) \u{00B7} asked \(BarPointer.when(q.at))" + (isKeptCopy ? " \u{00B7} a kept copy" : "")
     }
 
     /// One line of the picker: the agent, when it was asked, and how many cards are open.
     public func choiceLabel(_ q: AnswerSheet) -> String {
         let open = SheetRules.openCards(q, reopened: reopenedKeys.contains(q.storeKey)).count
-        let who = q.session.prefix(8)
-        return "\(entry?.pane ?? String(who)) \u{00B7} \(BarPointer.when(q.at)) \u{00B7} \(open > 0 ? "\(open) open" : "answered")"
+        return "\(who(q)) \u{00B7} \(BarPointer.when(q.at)) \u{00B7} \(open > 0 ? "\(open) open" : "answered")"
     }
 
     public var banner: SentBanner? {
@@ -415,14 +489,32 @@ import Combine
     /// Why Send is off for now, in the page's words, or nil. Copy works whatever this says.
     public var sendReason: String? {
         guard let bar else { return "This reader has no way to send, so Send is off. Copy still works." }
-        // The sheet does not send to another machine yet: a Send from here would go to this Mac's pane.
-        if let machine = (host?.sheetEntry ?? entry)?.machine { return FarRules.sheetLine(machine, in: bar.machines) }
-        guard bar.sender != nil else { return WritesWords.controlOff }
-        if let e = host?.sheetEntry ?? entry, case .refused(let why) = bar.gate.readiness(for: e) { return why }
+        if let machine = entry?.machine {
+            if let why = farReason(machine, bar) { return why }
+        } else {
+            guard bar.sender != nil else { return WritesWords.controlOff }
+            // A sheet of this Mac is not sent once the conversation on screen is another machine's.
+            if host?.sheetEntry?.machine != nil { return Self.moved }
+            if let e = host?.sheetEntry ?? entry, case .refused(let why) = bar.gate.readiness(for: e) { return why }
+        }
         if bar.flight { return SendRefusal.words(code: "busy", message: "") }
         // One message of a conversation is on its way at a time, wherever it was sent from. The sheet's own shows as Sending.
         if !once.busy, bar.hold.send(in: conversationIDs) != nil { return MessageBarModel.anotherOnItsWay }
         return nil
+    }
+
+    static let moved = "The conversation on screen is not this sheet's any more, so Send is off. Copy still works."
+
+    /// Why another machine's sheet cannot be sent now. The screen must still show the conversation the sheet was opened for, and the list must still name the
+    /// sheet there; then the far message bar's own rules: the machine's state, then its pane as that machine last listed it. This Mac's Herdr is not asked.
+    private func farReason(_ machine: String, _ bar: MessageBarModel) -> String? {
+        guard bar.sender != nil else { return WritesWords.controlOff }
+        guard bar.sender is FarReaderSending else { return "This reader has no way to send to another machine, so Send is off. Copy still works." }
+        guard let was = entry, let now = host?.sheetEntry, now.machine == machine, now.id == was.id else { return Self.moved }
+        guard indexSheets[was.id].map({ Self.isPlace($0.object, of: was) }) ?? false else {
+            return "\(machineName(machine)) lists no answer sheet for this conversation now, so Send is off. Copy still works."
+        }
+        return FarRules.sendReason(machine, in: bar.machines) ?? FarRules.paneReason(now, machine: machine, in: bar.machines, askOpen: bar.permissionOpen())
     }
 
     /// Every id the sheet's conversation is known by, with the session its Send types into.
@@ -430,23 +522,32 @@ import Combine
         ((host?.sheetEntry ?? entry).map { [$0.id] + $0.ids } ?? []) + (current.map { [$0.session] } ?? [])
     }
 
+    /// What a send is remembered by: the line it typed. Another machine's sheet goes by the answers alone, since a kept try may type the same answers under
+    /// the pointer of another day.
+    private var onceLine: String { current?.machine == nil ? message : answers }
+
     /// What Send last sent for exactly these answers, when it did: Send is off for them until an answer changes.
-    var sentRecord: SendOnce.Record? { current.flatMap { once.sentFor($0.storeKey, message) } }
+    var sentRecord: SendOnce.Record? { current.flatMap { once.sentFor($0.storeKey, onceLine) } }
 
     public var isSending: Bool { once.busy }
     public var canSend: Bool { current != nil && sendReason == nil && !once.busy && !message.isEmpty && sentRecord == nil }
     public var sendLabel: String { once.busy ? "Sending\u{2026}" : sentRecord?.word ?? "Send" }
 
-    /// The line under the buttons: the result of the last send, else why Send is off, else what the sent answers stand for, else where Send goes.
+    /// The line under the buttons: the result of the last send, else why Send is off, else what the sent answers stand for, else an earlier try with no answer,
+    /// else where Send goes.
     public var why: (text: String, bad: Bool)? {
-        if let r = result { return (r.text, !r.ok) }
+        if let r = result, resultSheet == nil || resultSheet == current?.storeKey { return (r.text, !r.ok) }
         if let reason = sendReason { return (reason, false) }
         if let r = sentRecord { return ("\(r.word) at \(r.at). \(r.word == Self.uncertainWord ? "Check the pane; change an answer to send again." : "Change an answer to send again.")", false) }
+        if !once.busy, let q = current, keptTry(q) != nil { return (Self.earlierTry, true) }
         let name = (host?.sheetEntry ?? entry).map(SendNames.name(of:)) ?? ""
-        return name.isEmpty ? nil : ("Send goes straight to \(name) in Herdr.", false)
+        if name.isEmpty { return nil }
+        if let machine = entry?.machine { return ("Send goes straight to \(name) in Herdr on \(machineName(machine)).", false) }
+        return ("Send goes straight to \(name) in Herdr.", false)
     }
 
     static let uncertainWord = "May have gone"
+    static let earlierTry = "Not confirmed: an earlier try of these answers may have been sent. Send again cannot type them twice."
 
     /// Send: the exact line, to the sheet's session, once. Everything is decided before anything is awaited, so a second tap sends nothing.
     public func send() {
@@ -454,15 +555,32 @@ import Combine
         // A tap on a Send that the bar's state turned off since it was drawn says why for a moment instead of doing nothing.
         if let reason = sendReason, !message.isEmpty, !once.busy, sentRecord == nil { setResult(ok: false, reason, clearAfter: 6); return }
         guard canSend, let bar, let sender = bar.sender else { return }
-        let text = message, key = q.storeKey
-        guard once.begin(key, text) else { return }
+        let text = message, line = onceLine, key = q.storeKey
+        guard once.begin(key, line) else { return }
         result = nil
         if let problem = SendRules.problem(text) { once.failed(); setResult(ok: false, problem.plain, clearAfter: nil); return }
         let session = q.session
         // No Undo window (the page's sheet has none), and the conversation's one place in the hold while the request runs, so no bar sends beside it.
         let hold = bar.hold
-        let claim = hold.claim(HeldMessage(sid: session, message: OutgoingMessage(text: text), at: clock.now()), ids: conversationIDs,
+        let claim = hold.claim(HeldMessage(sid: session, message: OutgoingMessage(text: text, machine: q.machine), at: clock.now()), ids: conversationIDs,
                                name: (host?.sheetEntry ?? entry).map(SendNames.name(of:)) ?? "")
+        // Another machine's sheet has this way out and no other: this Mac's route would type into a pane of this Mac. Where it goes and what it says are
+        // fixed here, before anything is awaited.
+        if let machine = q.machine {
+            guard let far = sender as? FarReaderSending else { once.failed(); if let claim { hold.end(claim: claim) }; return }
+            let kept = hold.keptSends(in: bar.drafts.storage)
+            let had = keptTry(q), sheet = sheetKey(q)
+            let out = FarSend(session: session, machine: machine, sendID: had?.sendID ?? FarSend.newID(), text: text)
+            let name = machineName(machine)
+            Task { [weak self] in
+                let verdict = await kept.deliver(out, photos: [], retry: had != nil, machine: name, using: far, sheet: sheet)
+                // The picks stay on the sheet, so its words are back: the message bar does not put them in its box after a restart.
+                kept.returned(out.sendID)
+                if let claim { hold.end(claim: claim) }  // whether or not the sheet is still here
+                self?.finish(verdict, key: key, line: line, machine: name)
+            }
+            return
+        }
         Task { [weak self] in
             let outcome = await sender.send(session: session, text: text, images: [])
             if let claim { hold.end(claim: claim) }  // whether or not the sheet is still here
@@ -475,24 +593,39 @@ import Combine
         case .sent(let info):
             if info.delivery == .notDelivered {
                 once.failed()
-                setResult(ok: false, "\(info.label) did not take those answers. Your picks are kept: check the pane before you send again.", clearAfter: nil)
+                setResult(ok: false, "\(info.label) did not take those answers. Your picks are kept: check the pane before you send again.", clearAfter: nil, sheet: key)
             } else {
                 let at = time()
                 once.done(key, text, word: "Sent", at: at)
-                setResult(ok: true, "Sent to \(info.label) at \(at).", clearAfter: 6)
+                setResult(ok: true, "Sent to \(info.label) at \(at).", clearAfter: 6, sheet: key)
             }
-        case .refused(_, let message): once.failed(); setResult(ok: false, message, clearAfter: nil)
-        case .notSent(let message): once.failed(); setResult(ok: false, message, clearAfter: nil)
+        case .refused(_, let message): once.failed(); setResult(ok: false, message, clearAfter: nil, sheet: key)
+        case .notSent(let message): once.failed(); setResult(ok: false, message, clearAfter: nil, sheet: key)
         case .mayHaveRun(let message):
             once.done(key, text, word: Self.uncertainWord, at: time())
-            setResult(ok: false, message, clearAfter: nil)
+            setResult(ok: false, message, clearAfter: nil, sheet: key)
         }
     }
 
-    private func setResult(ok: Bool, _ text: String, clearAfter: Double?) {
+    /// What became of a send to another machine, in the far bar's words without the ones about its box.
+    private func finish(_ verdict: FarVerdict, key: String, line: String, machine name: String) {
+        switch verdict.bar {
+        case .sent(let info, let note):
+            let at = time()
+            once.done(key, line, word: "Sent", at: at)
+            setResult(ok: true, note ?? "Sent to \(info.label) on \(name) at \(at).", clearAfter: 6, sheet: key)
+        case .back(let words, _):
+            // A try that may have typed and whose id is done is not made again for these answers. One the agent never took is, as for a pane of this Mac.
+            if verdict.fate == .settled && verdict.mayBeThere && !verdict.notTaken { once.done(key, line, word: Self.uncertainWord, at: time()) } else { once.failed() }
+            setResult(ok: false, FarSendRules.apartFromBox(words), clearAfter: nil, sheet: key)
+        }
+    }
+
+    private func setResult(ok: Bool, _ text: String, clearAfter: Double?, sheet: String? = nil) {
         if let h = resultHandle { clock.cancel(h); resultHandle = nil }
         let r = Notice(ok: ok, text: text)
         result = r
+        resultSheet = sheet ?? current?.storeKey
         if let s = clearAfter { resultHandle = clock.after(s) { [weak self] in if self?.result == r { self?.result = nil }; self?.resultHandle = nil } }
     }
 

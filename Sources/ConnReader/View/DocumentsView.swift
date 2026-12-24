@@ -118,23 +118,29 @@ struct FilesHeaderButton: View {
     }
 }
 
-/// The header's picker on the Documents view: every listed file, grouped as the list is.
+/// The header's picker on the Documents view: every listed file, grouped as the list is; a very long list has a shorter menu (`DocBrowse.shortPicker`).
 struct DocumentPicker: View {
     @ObservedObject var model: ReaderModel
 
     var body: some View {
-        let groups = model.documentGroups
+        let list = model.documentList
         let current = model.currentDocument
         let title = current.map { DocFiles.displayName($0.doc) } ?? (model.groupsByTask ? "No file in a task folder" : "No file named")
+        let short = DocBrowse.shortPicker(list.groups, count: list.entries.count, current: current?.id, home: list.group(of: current?.id))
         Menu {
-            if groups.isEmpty { Button(title) {}.disabled(true) }
-            ForEach(groups) { group in
-                Section(group.pickerTitle) {
-                    ForEach(group.files) { entry in
-                        Toggle(DocBrowse.pickerName(entry, in: group, leader: model.documentLeader),
-                               isOn: Binding(get: { entry.id == current?.id }, set: { _ in model.showDocument(entry.id) }))
+            if list.groups.isEmpty { Button(title) {}.disabled(true) }
+            if let short {
+                if let home = short.home { section(home, files: short.files, current: current?.id) }
+                if !short.others.isEmpty {
+                    Section(DocBrowse.pickerOthers(byTask: list.byTask)) {
+                        ForEach(short.others) { group in
+                            Button(group.pickerTitle) { if let newest = group.files.first { model.showDocument(newest.id) } }
+                        }
                     }
                 }
+                Button(DocBrowse.pickerRest(list.entries.count)) {}.disabled(true)
+            } else {
+                ForEach(list.groups) { group in section(group, files: group.files, current: current?.id) }
             }
         } label: {
             #if os(macOS)
@@ -148,6 +154,15 @@ struct DocumentPicker: View {
         }
         .menuStyle(.borderlessButton)
         .accessibilityIdentifier("native-reader-docs-picker")
+    }
+
+    private func section(_ group: DocBrowse.Group, files: [DocFiles.Entry], current: String?) -> some View {
+        Section(group.pickerTitle) {
+            ForEach(files) { entry in
+                Toggle(DocBrowse.pickerName(entry, in: group, leader: model.documentLeader),
+                       isOn: Binding(get: { entry.id == current }, set: { _ in model.showDocument(entry.id) }))
+            }
+        }
     }
 }
 

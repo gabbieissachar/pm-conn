@@ -96,9 +96,11 @@ extension BarExtension {
 }
 
 @MainActor public enum BarExtensions {
-    /// One line per slice, in this order: D2, D3. A new list each time: each bar keeps its own state.
+    /// One line per slice, in this order: D2, the session chip, D3 (the page's line of actions has the chip before EN). A new list each time: each bar
+    /// keeps its own state.
     public static var all: [BarExtension] {
         [BatchExtension(), PhotosExtension(), MentionExtension(),  // D2
+         SessionChipExtension(),  // parity row 83
          DictationBarExtension()]  // D3
     }
 }

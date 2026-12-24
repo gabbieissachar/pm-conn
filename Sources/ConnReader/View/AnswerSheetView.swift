@@ -72,8 +72,9 @@ struct AnswerSheetView: View {
                 close
             }
             if sheet.sheets.count > 1, let q = sheet.current { picker(q) }
-            // The picker's line says the same (the agent and the time), so the line under the title is for a conversation with one sheet only.
-            if sheet.current != nil && sheet.sheets.count <= 1 { Text(sheet.meta).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1) }
+            // The picker's line says the same (the agent and the time), so the line under the title is for a conversation with one sheet only, and for a kept copy
+            // of another machine's, which it alone says.
+            if sheet.current != nil && (sheet.sheets.count <= 1 || sheet.isKeptCopy) { Text(sheet.meta).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1) }
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
     }

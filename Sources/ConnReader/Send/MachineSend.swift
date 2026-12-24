@@ -66,9 +66,11 @@ public struct FarVerdict: Equatable, Sendable {
     /// The words may be in the far pane, or are there: brought back beside something written since, they are kept apart from it. A verdict that
     /// offers Retry is always one of these.
     public let mayBeThere: Bool
+    /// The far node typed it and the far agent never took it: the answer sheet says so and offers Send again, as for a pane of this Mac.
+    public let notTaken: Bool
 
-    public init(_ bar: Bar, _ fate: Fate, photosGone: Bool = false, mayBeThere: Bool? = nil) {
-        self.bar = bar; self.fate = fate; self.photosGone = photosGone
+    public init(_ bar: Bar, _ fate: Fate, photosGone: Bool = false, mayBeThere: Bool? = nil, notTaken: Bool = false) {
+        self.bar = bar; self.fate = fate; self.photosGone = photosGone; self.notTaken = notTaken
         if case .back(_, let retry) = bar { self.mayBeThere = mayBeThere ?? retry } else { self.mayBeThere = mayBeThere ?? false }
     }
 }
@@ -117,7 +119,7 @@ public enum FarSendRules {
         switch reply {
         case .answered(let info, let already, let at):
             // Typed, and the agent's log never took it: the far ledger files that as maybe.
-            if info.delivery == .notDelivered { return FarVerdict(.back(words: SendRefusal.notTaken(info.label), retry: false), .settled, mayBeThere: true) }
+            if info.delivery == .notDelivered { return FarVerdict(.back(words: SendRefusal.notTaken(info.label), retry: false), .settled, mayBeThere: true, notTaken: true) }
             guard already else { return FarVerdict(.sent(info, note: nil), .settled) }
             let words = alreadySent(machine, at: at, now: now, retry: retry, timeZone: timeZone)
             return FarVerdict(retry ? .sent(info, note: words) : .back(words: words, retry: false), .settled, mayBeThere: !retry)

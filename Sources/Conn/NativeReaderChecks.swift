@@ -27,6 +27,7 @@ enum NativeReaderChecks {
         Entry(name: "native-reader-fx") { model, report, wait in await NativeReaderFxCheck.run(model: model, report: report, wait: wait) },  // FX
         Entry(name: "native-reader-sheet") { model, report, wait in await NativeReaderSheetCheck.run(model: model, report: report, wait: wait) },  // D4
         Entry(name: "native-reader-docs") { model, report, wait in await NativeReaderDocsCheck.run(model: model, report: report, wait: wait) },  // Q10
+        Entry(name: "native-reader-files-scale") { model, report, wait in await NativeReaderFilesScaleCheck.run(model: model, report: report, wait: wait) },  // N275
         Entry(name: "native-reader-settings") { model, report, wait in await NativeReaderSettingsCheck.run(model: model, report: report, wait: wait) },  // the Settings switches
         Entry(name: "native-reader-q2") { model, report, wait in await NativeReaderTokensCheck.run(model: model, report: report, wait: wait) },  // Q2
         Entry(name: "native-reader-q1") { model, report, wait in await NativeReaderWritesCheck.run(model: model, report: report, wait: wait) },  // Q1 (landed after Q2: the list keeps the order slices arrived in)
@@ -36,6 +37,7 @@ enum NativeReaderChecks {
         Entry(name: "native-reader-search") { model, report, wait in await NativeReaderSearchCheck.run(model: model, report: report, wait: wait) },  // Q5 part B
         Entry(name: "native-reader-dictation") { model, report, wait in await NativeReaderDictationCheck.run(model: model, report: report, wait: wait) },  // D3
         Entry(name: "native-reader-machines") { model, report, wait in await NativeReaderMachinesCheck.run(model: model, report: report, wait: wait) },  // multi-machine X1
+        Entry(name: "native-reader-session-chip") { model, report, wait in await NativeReaderSessionChipCheck.run(model: model, report: report, wait: wait) },  // parity row 83
     ]
 
     /// The entries whose names are in `only`, in list order; every entry when `only` is nil.

@@ -116,8 +116,11 @@ public struct AnswerSheet: Equatable, Sendable, Identifiable {
     /// The keys the reply lets you correct (answered already, named in its reply line).
     public let corrections: [String]
     public let leftOut: [String]
-    /// The pane's newest session id, which the answers are sent to.
-    public let session: String
+    /// The pane's newest session id, which the answers are sent to. For another machine's sheet the reader sets it to the conversation the
+    /// sheet was read for, whatever the file says.
+    public var session: String
+    /// The linked machine the sheet's conversation lives on, nil for this Mac's. The file does not say: the reader sets it from the list entry.
+    public var machine: String? = nil
     /// When the reply was written (seconds since the epoch).
     public let at: Double
     /// The reply the sheet was made from, as markdown.
@@ -146,8 +149,9 @@ public struct AnswerSheet: Equatable, Sendable, Identifiable {
     /// The sheet's id in a reply's link: `<8 characters of the session>:<epoch>` (the page's `#q=`, and the id of a turn's `sheet`).
     public var id: String { "\(session.prefix(8)):\(Self.jsRound(at))" }
 
-    /// What the page keeps the picks under (`tr-q:<session>:<time>`).
-    public var storeKey: String { "tr-q:\(session):\(Self.jsRound(at))" }
+    /// What the page keeps the picks under (`tr-q:<session>:<time>`), with the machine for another machine's sheet: one session id on two
+    /// machines is two sheets.
+    public var storeKey: String { "tr-q:\(machine.map { "m/\($0):" } ?? "")\(session):\(Self.jsRound(at))" }
 
     public enum DecodeError: Error, Equatable { case notAnObject }
 

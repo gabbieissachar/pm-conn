@@ -80,8 +80,9 @@ struct MessageBar: View {
         .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 8)
         .frame(maxWidth: BarStyle.column)
         .frame(maxWidth: .infinity)
+        // The top line lies behind the bar's parts, so what floats above the bar (the @ list, the session card) covers it.
+        .background(alignment: .top) { Rectangle().fill(BarStyle.color(BarStyle.line)).frame(height: 1) }
         .background { BarStyle.color(BarStyle.paper).shadow(color: .black.opacity(0.08), radius: 5, x: 0, y: -2) }
-        .overlay(alignment: .top) { Rectangle().fill(BarStyle.color(BarStyle.line)).frame(height: 1) }
         .overlay { if dropping { RoundedRectangle(cornerRadius: 8).strokeBorder(BarStyle.color(BarStyle.you), style: StrokeStyle(lineWidth: 2, dash: [6, 4])).padding(4).allowsHitTesting(false) } }
         .onDrop(of: [.fileURL], isTargeted: $dropping) { bar.drop($0) }
         .accessibilityIdentifier("native-reader-bar")

@@ -85,6 +85,7 @@ extension ReaderModel {
         guard let routes = source as? ReaderRouteSource, let data = try? await routes.route("/api/transcript-reader/state") else { return }
         let boards = HeaderRules.boards(fromState: data)
         if header.boards != boards { header.boards = boards }
+        notePanes(data)
     }
 
     /// The line under the pills; empty until every turn is in the text, so its days are not the newest turns' alone.
@@ -180,8 +181,8 @@ extension ReaderModel {
 
     // MARK: The answer sheet's link
 
-    /// The index lists an answer sheet for the conversation on screen. Another machine's sheet is not offered: only the message bar acts there.
-    public var hasAnswerSheet: Bool { header.entry.map { $0.machine == nil && header.sheetConversations.contains($0.id) } ?? false }
+    /// The index lists an answer sheet for the conversation on screen.
+    public var hasAnswerSheet: Bool { header.entry.map { header.sheetConversations.contains($0.id) } ?? false }
 
     /// The header's "Answer sheet": the conversation's newest sheet, over the text. A step's sheet and a marks panel give way.
     public func openNewestAnswerSheet() {

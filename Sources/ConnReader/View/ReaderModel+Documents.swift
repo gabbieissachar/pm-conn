@@ -32,13 +32,6 @@ import Combine
     }
 }
 
-/// A file a query or a type leaves in the list, and the words saying where it is.
-public struct FoundDocument: Equatable, Identifiable {
-    public let entry: DocFiles.Entry
-    public let place: String
-    public var id: String { entry.id }
-}
-
 /// The view's state for the conversation on screen.
 public struct DocumentsState: Equatable {
     public var isOpen = false
@@ -98,6 +91,12 @@ public enum DocumentContent: Equatable {
     var named: [DocFiles.Entry] = []
     var documents: [String: DocumentRef] = [:]
     var leader: Leader?
+    /// What the list on screen was made from, and the number of the newest ask for one: an older list that arrives late is dropped.
+    var listInputs: DocumentListInputs?
+    var listRequest = 0
+    /// The find over the list on screen: its files and their words, and the last answer.
+    var finder: DocumentFinder?
+    var found: (list: DocumentList, query: String, type: FileType?, files: [DocFiles.Entry])?
     /// Files opened from a folder, by conversation, each list in the order they were opened. Kept while the model lives, as the page keeps them until it is loaded again.
     var opened: [String: [DocumentRef]] = [:]
     /// The file read, and its time then.
@@ -187,12 +186,13 @@ extension ReaderModel {
 
     // MARK: What the conversation says about its files
 
-    /// Taken as soon as a conversation is read, changed turns or not: a task's files change without any turn changing.
-    func noteDocuments(_ conversation: LiveConversation) {
+    /// Taken as soon as a conversation is read, changed turns or not: a task's files change without any turn changing. The list is made off the main
+    /// thread and the one on screen stays until it is ready, since a leader's home holds tens of thousands of files.
+    func noteDocuments(_ conversation: LiveConversation) async {
         documentWork.documents = conversation.documents
         documentWork.leader = conversation.leader
         documentWork.named = DocFiles.entries(from: conversation.turns)
-        rebuildDocumentList()
+        await rebuildDocumentListInBackground()
     }
 
     /// The newest turns are painted before the whole conversation is read, and their chips are links: their files are listed at once.
@@ -209,17 +209,42 @@ extension ReaderModel {
         if firstLinked { marks.refreshSoon() }
     }
 
-    func rebuildDocumentList() {
+    private var listInputs: DocumentListInputs {
         let work = documentWork
-        var list = work.named
-        if groupsByTask, let leader = work.leader { list = DocBrowse.taskDocuments(named: list, documents: work.documents, leader: leader, machine: entry?.machine) }
-        var seen = Set(list.map(\.id))
-        for doc in openedHere where seen.insert(doc.id).inserted { list.append(DocFiles.Entry(doc: doc, at: doc.mtime, by: "opened")) }
-        list = DocBrowse.numbered(list)
+        return DocumentListInputs(named: work.named, documents: work.documents, leader: work.leader, opened: openedHere, machine: entry?.machine, byTask: groupsByTask)
+    }
+
+    /// Makes the list here and now: for what a person just did, and for the few files of the newest turns.
+    func rebuildDocumentList() {
+        let inputs = listInputs
+        documentWork.listRequest += 1
+        if inputs == documentWork.listInputs { refreshDocumentContent() } else { take(DocumentList(inputs), from: inputs) }
+    }
+
+    /// For what the reader read by itself: compared and made off the main thread, and dropped when another was asked for meanwhile. While a find is on,
+    /// what it works from is made with the list, so the pane does not make that on the main thread.
+    private func rebuildDocumentListInBackground() async {
+        let inputs = listInputs, before = documentWork.listInputs
+        let finding = DocBrowse.narrowing(query: documentsView.query, type: documentsView.type), words = !DocFiles.words(documentsView.query).isEmpty
+        documentWork.listRequest += 1
+        let request = documentWork.listRequest
+        let made = await Task.detached(priority: .userInitiated) { () -> (list: DocumentList, finder: DocumentFinder?)? in
+            guard inputs != before else { return nil }
+            let list = DocumentList(inputs)
+            return (list, finding ? DocumentFinder(list, words: words) : nil)
+        }.value
+        guard documentWork.listRequest == request else { return }
+        guard let made else { refreshDocumentContent(); return }
+        if let finder = made.finder { documentWork.finder = finder }
+        take(made.list, from: inputs)
+    }
+
+    private func take(_ list: DocumentList, from inputs: DocumentListInputs) {
         let shown = currentDocument?.id
-        if list != listedDocuments { listedDocuments = list }
+        documentWork.listInputs = inputs
+        documentList = list
         // A type no listed file has any more is no filter.
-        if let type = documentsView.type, !list.contains(where: { DocBrowse.type(of: $0.doc) == type }) { documentsView.type = nil }
+        if let type = documentsView.type, !list.types.contains(type) { documentsView.type = nil }
         if documentsOpen, documentsChoice.value.folderView, currentDocument?.id != shown { followDocument() }
         refreshDocumentContent()
     }
@@ -230,7 +255,9 @@ extension ReaderModel {
         work.task?.cancel(); work.findTask?.cancel()
         work.request += 1; work.folderRequest += 1; work.openRequest += 1; work.findRequest += 1; work.pinsRequest += 1
         work.named = []; work.documents = [:]; work.leader = nil; work.loaded = nil
-        if !listedDocuments.isEmpty { listedDocuments = [] }
+        work.listRequest += 1
+        work.listInputs = nil; work.finder = nil; work.found = nil
+        if !listedDocuments.isEmpty { documentList = DocumentList() }
         if documentsView != DocumentsState() { documentsView = DocumentsState() }
         if folderView != FolderState() { folderView = FolderState() }
         showContent(.empty)
@@ -249,29 +276,37 @@ extension ReaderModel {
 
     public var isLeaderConversation: Bool { DocBrowse.isLeader(documentWork.leader) }
     public var groupsByTask: Bool { DocBrowse.byTask(leader: documentWork.leader, stored: documentsChoice.value.byFolder ? "folder" : nil) }
-    var documentLeader: Leader? { documentWork.leader }
+    var documentLeader: Leader? { documentList.leader }
 
-    public var documentGroups: [DocBrowse.Group] {
-        if groupsByTask, let leader = documentWork.leader { return DocBrowse.groupsByTask(listedDocuments, leader: leader, machine: entry?.machine) }
-        return DocBrowse.folderGroups(listedDocuments)
+    public var listedDocuments: [DocFiles.Entry] { documentList.entries }
+
+    public var documentGroups: [DocBrowse.Group] { documentList.groups }
+
+    /// The files a query and a type leave, newest first. Worked out once for each query and type over one list.
+    public var foundDocuments: [DocFiles.Entry] {
+        let work = documentWork, list = documentList, query = documentsView.query, type = documentsView.type
+        if let found = work.found, found.list === list, found.query == query, found.type == type { return found.files }
+        if work.finder?.list !== list { work.finder = DocumentFinder(list) }
+        let files = work.finder?.matches(query: query, type: type) ?? []
+        work.found = (list, query, type, files)
+        return files
     }
 
-    /// The files a query and a type leave, newest first, and the line under each.
-    public var foundDocuments: [FoundDocument] {
-        let state = documentsView
-        if groupsByTask, let leader = documentWork.leader {
-            let machine = entry?.machine
-            return DocBrowse.find(listedDocuments, query: state.query, type: state.type) { DocBrowse.taskText($0, leader: leader, machine: machine) }
-                .map { FoundDocument(entry: $0, place: DocBrowse.taskWhere($0.doc, leader: leader, machine: machine)) }
-        }
-        return DocBrowse.find(listedDocuments, query: state.query, type: state.type).map { FoundDocument(entry: $0, place: DocFiles.tail($0.doc.dir, max: 30)) }
+    /// The line under a match: its task and the folder in it, or its folder.
+    public func foundPlace(_ file: DocFiles.Entry) -> String {
+        if documentList.byTask, let leader = documentList.leader { return DocBrowse.taskWhere(file.doc, leader: leader, machine: documentList.machine) }
+        return DocFiles.tail(file.doc.dir, max: 30)
     }
 
-    public var currentDocument: DocFiles.Entry? { listedDocuments.first { $0.id == documentsView.selected } ?? listedDocuments.last }
+    public var currentDocument: DocFiles.Entry? { documentList.entry(documentsView.selected) ?? documentList.entries.last }
 
     /// The groups open now. `wide`: the list has room beside the file, so the newest starts open.
     public func openGroups(wide: Bool) -> Set<String> {
-        documentsView.openGroups ?? DocBrowse.opened(documentGroups, current: currentDocument?.id, wide: wide)
+        if let chosen = documentsView.openGroups { return chosen }
+        // The made list says which group the file on screen is in: nothing walks the files for it.
+        var open = DocBrowse.opened(documentGroups, current: nil, wide: wide)
+        if let home = documentList.group(of: currentDocument?.id) { open.insert(home) }
+        return open
     }
 
     public func toggleGroup(_ key: String, wide: Bool) {
@@ -334,14 +369,14 @@ extension ReaderModel {
 
     /// A file chosen (a chip, a row, the picker). `from`: the turn whose chip was clicked, which "Back to the turn" returns to.
     public func showDocument(_ id: String, from turn: String? = nil) {
-        guard hasDocumentsView, listedDocuments.contains(where: { $0.id == id }) else { return }
+        guard hasDocumentsView, documentList.entry(id) != nil else { return }
         let reopened = !documentsOpen
         clearTheColumn()
         // A file the folder is still opening is no longer wanted.
         documentWork.openRequest += 1
         documentsView.from = turn
         documentsView.selected = id
-        if let home = documentGroups.first(where: { $0.files.contains { $0.id == id } }) { documentsView.openGroups?.insert(home.key) }
+        if let home = documentList.group(of: id) { documentsView.openGroups?.insert(home) }
         documentsView.showsList = false
         documentsView.isOpen = true
         showFolderOfTheFile(reopened: reopened)

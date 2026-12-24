@@ -61,7 +61,8 @@ private final class Noted: @unchecked Sendable { var unanswered: Bool? }
 
     @Test func aMessageTheFarLogNeverTookComesBack() {
         let info = SentInfo(label: "alpha", delivery: .notDelivered)
-        let want = FarVerdict(.back(words: "alpha did not take that message. It is back in your box: check the pane before you send it again.", retry: false), .settled, mayBeThere: true)
+        let want = FarVerdict(.back(words: "alpha did not take that message. It is back in your box: check the pane before you send it again.", retry: false), .settled, mayBeThere: true,
+                              notTaken: true)
         #expect(verdict(.answered(info, already: false, at: nil)) == want)
         #expect(verdict(.answered(info, already: false, at: nil), retry: true, unanswered: true) == want)
     }

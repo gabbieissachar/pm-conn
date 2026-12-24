@@ -69,10 +69,10 @@ import Foundation
         return try LiveConversation.decode(data, machine: machine)
     }
 
-    @Test func aFarObjectKeepsOnlyItsOwnMachinesFilesAndNoSheet() throws {
+    @Test func aFarObjectKeepsOnlyItsOwnMachinesFilesAndItsSheet() throws {
         let far = try #require(try object("lab-1").turns.first)
         #expect(far.documents.map(\.id) == ["lab-1.aaaaaaaaaa"] && far.inputDocuments.map(\.id) == ["lab-1.aaaaaaaaaa"], "\(far.documents.map(\.id))")
-        #expect(far.sheet.isEmpty && far.sheetCards.isEmpty && far.sheetCount == 0 && !far.typedAsk)
+        #expect(far.machine == "lab-1" && !far.sheet.isEmpty && far.sheetCards.count == 1 && far.sheetCount == 2 && far.typedAsk)
         // This Mac's own is read as it was.
         let here = try #require(try object(nil).turns.first)
         #expect(here.documents.count == 4 && here.inputDocuments.count == 2 && !here.sheet.isEmpty && here.sheetCards.count == 1 && here.sheetCount == 2 && here.typedAsk)

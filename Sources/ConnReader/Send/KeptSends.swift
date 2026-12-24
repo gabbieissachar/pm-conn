@@ -32,6 +32,9 @@ import Foundation
         /// The words may be in the pane and their id is done: no Send or Retry carries it again. Kept only until a bar has them back in a box or
         /// the person dismisses them.
         public var finished: Bool?
+        /// The answer sheet whose answers these are, with those answers; nil for a message of the bar. A sheet finds its try by this, however the
+        /// line's opening reads by then.
+        public var sheet: String?
 
         func carries(session: String, machine: String, text: String) -> Bool { self.session == session && self.machine == machine && self.text == text }
     }
@@ -53,6 +56,10 @@ import Foundation
     public func find(session: String, machine: String, text: String, photos: [PhotoName]) -> Entry? {
         read().first { $0.finished != true && $0.carries(session: session, machine: machine, text: text) && $0.photos == photos }
     }
+
+    /// The kept send of one sheet's answers that may be in the far pane, under whatever words it went: a Send of them carries its id and those words
+    /// again.
+    public func find(sheet: String) -> Entry? { read().first { $0.finished != true && $0.unanswered && $0.sheet == sheet } }
 
     public func entry(_ sendID: String) -> Entry? { read().first { $0.sendID == sendID } }
 
@@ -99,7 +106,7 @@ import Foundation
     /// One try, in the order that keeps a message from being typed twice: keep its id, send it, judge the answer by what was known before the
     /// try, then settle the id or leave it. `machine` is the machine's name, for the words.
     public func deliver(_ message: FarSend, photos: [PhotoName], retry: Bool = false, machine: String, using sender: FarReaderSending,
-                        timeZone: TimeZone = .current) async -> FarVerdict {
+                        sheet: String? = nil, timeZone: TimeZone = .current) async -> FarVerdict {
         let id = message.sendID
         let had = entry(id)
         // A Retry whose kept send has gone sends nothing, as the page's does: an id that aged out here is as old as the far ledger keeps it, so
@@ -112,9 +119,9 @@ import Foundation
         imageIDs[id] = message.images
         sent.insert(id)
         change { list in
-            list.removeAll { $0.sendID == id }
+            list.removeAll { $0.sendID == id || (sheet != nil && $0.sheet == sheet && !$0.unanswered) }
             list.append(Entry(sendID: id, session: message.session, machine: message.machine, text: message.text, photos: had?.photos ?? photos,
-                              unanswered: true, at: since ?? self.now(), unreturned: true))
+                              unanswered: true, at: since ?? self.now(), unreturned: true, sheet: sheet ?? had?.sheet))
         }
         let reply = await sender.send(message)
         let verdict = FarSendRules.verdict(reply, machine: machine, retry: retry, unanswered: before, now: now(), timeZone: timeZone)

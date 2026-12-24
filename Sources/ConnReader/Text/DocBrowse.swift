@@ -46,7 +46,8 @@ public enum DocBrowse {
 
     /// The linked machine a file is on, from its id (`<machine>.<ten characters>`); nil for this node's own.
     public static func machine(ofID id: String) -> String? {
-        guard id.range(of: "^[a-z][a-z0-9-]{0,15}\\.[0-9a-f]{10}\\z", options: .regularExpression) != nil, let dot = id.firstIndex(of: ".") else { return nil }
+        // Most ids are this node's own and have no dot: they are answered without the pattern, which a list of thousands of files would run for each.
+        guard let dot = id.firstIndex(of: "."), id.range(of: "^[a-z][a-z0-9-]{0,15}\\.[0-9a-f]{10}\\z", options: .regularExpression) != nil else { return nil }
         return String(id[..<dot])
     }
 
@@ -267,7 +268,7 @@ public enum DocBrowse {
     }
 
     /// Newest first; files of the same time keep the later one in the list first.
-    private static func recent(_ a: DocFiles.Entry, _ b: DocFiles.Entry) -> Bool { a.at != b.at ? a.at > b.at : a.order > b.order }
+    static func recent(_ a: DocFiles.Entry, _ b: DocFiles.Entry) -> Bool { a.at != b.at ? a.at > b.at : a.order > b.order }
 
     /// The same entries with their place in this list as their order.
     static func numbered(_ entries: [DocFiles.Entry]) -> [DocFiles.Entry] {
@@ -318,7 +319,7 @@ public enum DocBrowse {
     // MARK: The list
 
     /// A group of the list, by folder or by task, as it is drawn.
-    public struct Group: Equatable, Identifiable {
+    public struct Group: Equatable, Identifiable, Sendable {
         public let key: String
         public let title: String
         /// The line under the title.
@@ -382,6 +383,36 @@ public enum DocBrowse {
         return sub.isEmpty ? name : "\(name) \u{00B7} \(sub)"
     }
 
+    /// What the header's picker holds when the list is too long for a menu of every file (ROADMAP N275): SwiftUI builds every entry of a menu, those of
+    /// its submenus too, at each press, and 24,058 of them held the app for seconds. Such a menu has the files of the group on screen and the other
+    /// groups, each of which opens its newest file; every file stays in the list.
+    public struct ShortPicker: Equatable {
+        /// The group of the file on screen, and the files of it the menu holds: the newest, and the file on screen.
+        public let home: Group?
+        public let files: [DocFiles.Entry]
+        /// The other groups: the first ones in the list's order, and the single files or the files in no task.
+        public let others: [Group]
+    }
+
+    /// The longest list whose menu holds every file, and how many files and other groups a shorter menu holds.
+    public static let pickerWhole = 1_000, pickerFiles = 400, pickerGroups = 100
+
+    /// Nil while the list is short enough for a menu of every file. `home`: the key of the group of `current`.
+    public static func shortPicker(_ groups: [Group], count: Int, current: String?, home: String?) -> ShortPicker? {
+        guard count > pickerWhole else { return nil }
+        let group = groups.first { $0.key == home }
+        var files = Array(group?.files.prefix(pickerFiles) ?? [])
+        if !files.contains(where: { $0.id == current }), let own = group?.files.first(where: { $0.id == current }) { files.append(own) }
+        var others = Array(groups.lazy.filter { $0.key != home }.prefix(pickerGroups))
+        // The single files, and the files in no task, are the last group: it stays in the menu however many groups come before it.
+        if others.count == pickerGroups, let last = groups.last, last.loose, last.key != home { others[pickerGroups - 1] = last }
+        return ShortPicker(home: group, files: files, others: others)
+    }
+
+    /// The words of a short menu: over the other groups, and its last line.
+    public static func pickerOthers(byTask: Bool) -> String { "Newest file of another " + (byTask ? "task" : "folder") }
+    public static func pickerRest(_ files: Int) -> String { "All \(files) files are in the list" }
+
     /// Which groups start open: the newest (where the list has room beside the file) and the one holding `current`.
     public static func opened(_ groups: [Group], current: String?, wide: Bool) -> Set<String> {
         var open = Set<String>()
@@ -398,7 +429,7 @@ public enum DocBrowse {
         return n
     }
 
-    public struct TypeButton: Equatable, Identifiable {
+    public struct TypeButton: Equatable, Identifiable, Sendable {
         /// Nil is All.
         public let type: FileType?
         public let label: String
@@ -419,13 +450,22 @@ public enum DocBrowse {
     /// The entries a query and a type leave, newest first: every word is in the file's name, its folder or the `extra` words, in any order.
     public static func find(_ entries: [DocFiles.Entry], query: String, type: FileType?, extra: ((DocumentRef) -> String)? = nil) -> [DocFiles.Entry] {
         let words = DocFiles.words(query)
-        return entries.filter { e in
-            if let type, kind(of: e.doc) != type.rawValue { return false }
-            var text = e.doc.name + " " + e.doc.dir
-            if let extra { text += " " + extra(e.doc) }
-            text = text.lowercased()
-            return words.allSatisfy { text.contains($0) }
-        }.sorted(by: recent)
+        return entries.filter { matches($0.doc, text: findText($0.doc, extra: extra?($0.doc)), words: words, type: type) }.sorted(by: recent)
+    }
+
+    /// The words of a file that a find looks in, lowered.
+    static func findText(_ d: DocumentRef, extra: String? = nil) -> String {
+        var text = d.name + " " + d.dir
+        if let extra { text += " " + extra }
+        return text.lowercased()
+    }
+
+    /// Whether a find leaves this file: it is of the type, and every word is in its `findText`.
+    static func matches(_ d: DocumentRef, text: @autoclosure () -> String, words: [String], type: FileType?) -> Bool {
+        if let type, kind(of: d) != type.rawValue { return false }
+        if words.isEmpty { return true }
+        let text = text()
+        return words.allSatisfy { text.contains($0) }
     }
 
     /// The line over the list when nothing narrows it.

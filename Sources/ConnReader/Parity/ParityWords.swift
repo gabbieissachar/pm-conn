@@ -153,8 +153,19 @@ public enum ParityWords {
         // Send's exact text, a worker's warning and the pointer's passage (slices D1 and Q7)
         ParityWord("dock.sends-exactly", text: "Sends exactly:", in: ["View/MessageBar.swift"]),
         ParityWord("dock.sends-exactly.2", text: "Sends exactly: | Sends exactly (a command goes alone, without the pointer): | Comment \(hole) reads:", in: ["View/MessageBar.swift"]),
-        ParityWord("dock.exact-text", text: "Exact text | Hide exact text", in: ["View/MessageBar.swift"]),
-        ParityWord("dock.copy", text: "Copy", title: "Copy the message", in: ["View/MessageBar.swift"]),
+        // The line of actions: Exact text, the session chip, Copy; then the chip's card (row 83). The chip and the card have the page's one name
+        ParityWord("dock.exact-text", text: "Exact text | Hide exact text", order: 1, in: ["View/MessageBar.swift"]),
+        ParityWord("dock.session-details", aria: "Session details", order: 2, in: ["View/SessionChipView.swift"]),
+        ParityWord("dock.copy", text: "Copy", title: "Copy the message", order: 3, in: ["View/MessageBar.swift"]),
+        ParityWord("dock.session-details.2", aria: "Session details", order: 4, in: ["View/SessionChipView.swift"]),
+        ParityWord("dock.account", text: "Account", order: 5, in: ["View/SessionChipView.swift"]),
+        ParityWord("dock.model", text: "Model", order: 6, in: ["View/SessionChipView.swift"]),
+        ParityWord("dock.effort", text: "Effort", order: 7, in: ["View/SessionChipView.swift"]),
+        ParityWord("dock.context", text: "Context", order: 8, in: ["View/SessionChipView.swift"]),
+        ParityWord("dock.roll-overs", text: "Roll-overs", order: 9, in: ["View/SessionChipView.swift"]),
+        ParityWord("dock.restarts-with-a-handoff-note", text: "restarts with a handoff note", order: 10, in: ["View/SessionChipView.swift"]),
+        ParityWord("dock.summaries", text: "Summaries", order: 11, in: ["View/SessionChipView.swift"]),
+        ParityWord("dock.times-it-shortened-its-own-history", text: "times it shortened its own history", order: 12, in: ["View/SessionChipView.swift"]),
         ParityWord("dock.this-is-a-worker-firstmate-only-sees-direct-mess", text: "This is a worker. Firstmate only sees direct messages at its next review.", in: ["View/MessageBar.swift"]),
         ParityWord("dock.remove", text: "remove", in: ["View/MessageBar.swift"]),
         // A sent message not yet in the transcript (slice Q7)

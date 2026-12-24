@@ -23,6 +23,7 @@ enum BarStyle {
     static let faint = Token("faint")
     static let line = Token("line")
     static let paper = Token("paper")
+    static let wash = Token("wash")
     static let code = Token("code")
     static let you = Token("you")
     static let youWash = Token("you-wash")

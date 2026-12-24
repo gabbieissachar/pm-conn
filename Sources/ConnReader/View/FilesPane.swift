@@ -30,10 +30,14 @@ struct FilesPane: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    // Everything here is read from the made list (ROADMAP N275): a leader's list holds tens of thousands of files, so nothing walks them for a head or a row.
     @ViewBuilder private var groups: some View {
         let byTask = model.groupsByTask
-        let listed = model.documentGroups
+        let list = model.documentList
+        let listed = list.groups
         let open = model.openGroups(wide: wide)
+        let current = model.currentDocument?.id
+        let holding = list.group(of: current)
         let state = model.documentsView
         let narrowing = DocBrowse.narrowing(query: state.query, type: state.type)
         let found = narrowing ? model.foundDocuments : []
@@ -46,18 +50,16 @@ struct FilesPane: View {
         }
         DocumentsSearchBox(prompt: byTask ? "Find a file, folder or task" : "Find a file or folder",
                            text: Binding(get: { model.documentsView.query }, set: { model.documentsView.query = $0 }), id: "native-reader-docs-find")
-        let types = DocBrowse.typeButtons(model.listedDocuments)
-        if !types.isEmpty {
+        if !list.typeButtons.isEmpty {
             FlowLayout(spacing: 4) {
-                ForEach(types) { button in
+                ForEach(list.typeButtons) { button in
                     DocumentsPill("\(button.label) \(button.count)", help: "", on: state.type == button.type, id: "native-reader-docs-type-" + button.id) { model.documentsView.type = button.type }
                 }
             }
             .padding(.horizontal, 12).padding(.bottom, 4)
         }
         HStack(spacing: 8) {
-            Text(verbatim: narrowing ? DocBrowse.matchCount(found.count, of: model.listedDocuments.count)
-                                     : DocBrowse.countLine(files: model.listedDocuments.count, groups: listed, byTask: byTask))
+            Text(verbatim: narrowing ? DocBrowse.matchCount(found.count, of: list.entries.count) : list.countLine)
                 .font(DocumentsStyle.line).foregroundStyle(DocumentsStyle.muted).accessibilityIdentifier("native-reader-docs-count")
             Spacer(minLength: 4)
             Group {
@@ -75,12 +77,13 @@ struct FilesPane: View {
             LazyVStack(spacing: 0) {
                 if narrowing {
                     if found.isEmpty { DocumentsLine(words: "No file matches. Try fewer words, or All.") }
-                    ForEach(found) { match in row(match.entry, place: match.place, query: state.query) }
+                    // Its own identity: a match that kept the identity of its row in a group kept that row's drawing too, so its words were not marked.
+                    ForEach(found, id: \.matchRowID) { file in row(file, place: model.foundPlace(file), query: state.query, current: file.id == current) }
                 } else {
                     ForEach(listed) { group in
-                        head(group, open: open.contains(group.key))
+                        head(group, open: open.contains(group.key), holds: group.key == holding)
                         if open.contains(group.key) {
-                            ForEach(group.files) { entry in row(entry, place: DocBrowse.place(entry, in: group, leader: model.documentLeader), query: "") }
+                            ForEach(group.files) { entry in row(entry, place: DocBrowse.place(entry, in: group, leader: model.documentLeader), query: "", current: entry.id == current) }
                         }
                     }
                 }
@@ -88,16 +91,16 @@ struct FilesPane: View {
         }
     }
 
-    private func row(_ entry: DocFiles.Entry, place: String, query: String) -> some View {
+    private func row(_ entry: DocFiles.Entry, place: String, query: String, current: Bool) -> some View {
         DocumentRow(mark: DocBrowse.icon(kind: DocBrowse.kind(of: entry.doc), why: entry.doc.why), name: DocFiles.displayName(entry.doc),
                     line: DocBrowse.rowLine(entry, place: place), help: "\(entry.doc.dir)/\(entry.doc.name)", query: query,
-                    current: entry.id == model.currentDocument?.id, id: "native-reader-docs-row") { model.showDocument(entry.id) }
+                    current: current, id: "native-reader-docs-row") { model.showDocument(entry.id) }
     }
 
     /// A group's head: its title, its line (for a task where it stands, then its id), how many files, and when the newest was named.
-    private func head(_ group: DocBrowse.Group, open: Bool) -> some View {
-        let holds = group.files.contains { $0.id == model.currentDocument?.id }
-        return Button { model.toggleGroup(group.key, wide: wide) } label: {
+    /// `holds`: the file on screen is one of its files.
+    private func head(_ group: DocBrowse.Group, open: Bool, holds: Bool) -> some View {
+        Button { model.toggleGroup(group.key, wide: wide) } label: {
             HStack(spacing: 8) {
                 Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(DocumentsStyle.muted).frame(width: 12)
                 VStack(alignment: .leading, spacing: 1) {
@@ -122,6 +125,11 @@ struct FilesPane: View {
         .help(group.help)
         .accessibilityIdentifier("native-reader-docs-group")
     }
+}
+
+private extension DocFiles.Entry {
+    /// The identity of this file's row among the matches of a find.
+    var matchRowID: String { "found." + id }
 }
 
 extension Text {

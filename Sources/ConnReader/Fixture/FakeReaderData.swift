@@ -232,10 +232,11 @@ public enum FakeReaderData {
             let data = try JSONSerialization.data(withJSONObject: object)
             try data.write(to: folder.appendingPathComponent("\(place)s/\(c.id).json"), options: .atomic)
             if !c.answerSheets.isEmpty {
-                try fm.createDirectory(at: folder.appendingPathComponent("a"), withIntermediateDirectories: true)
+                // Another machine's sheet sits beside its conversation, under `m/<machine>/a/`, as the reader lists it.
+                try fm.createDirectory(at: folder.appendingPathComponent("\(place)a"), withIntermediateDirectories: true)
                 let sheet = try JSONSerialization.data(withJSONObject: ["questionnaires": c.answerSheets] as [String: Any])
-                try sheet.write(to: folder.appendingPathComponent("a/\(c.id).json"), options: .atomic)
-                sheets[c.id] = ["object": "a/\(c.id).json", "stamp": stamp(sheet)] as [String: Any]
+                try sheet.write(to: folder.appendingPathComponent("\(place)a/\(c.id).json"), options: .atomic)
+                sheets[c.id] = ["object": "\(place)a/\(c.id).json", "stamp": stamp(sheet)] as [String: Any]
             }
             var entry: [String: Any] = ["id": c.id, "ids": [c.id], "object": "\(place)s/\(c.id).json", "stamp": stamp(data),
                                         "turns": c.exchanges.count, "needs": c.needs, "last": (c.exchanges.last?["at"] as? Double) ?? 0]

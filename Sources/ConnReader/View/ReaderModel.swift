@@ -87,7 +87,8 @@ public struct WritesKit {
     public private(set) var entry: LiveIndex.Entry? {
         didSet {
             if farMachine != entry?.machine { farMachine = entry?.machine }
-            bar?.setConversation(entry); noteHeaderEntry(entry); search.conversationChanged(to: entry?.id)
+            bar?.setConversation(entry); noteHeaderEntry(entry); search.conversationChanged(to: entry?.id); paintRuns()
+            answerSheet.noteEntry(entry)  // X2: a sheet of another machine stays only while its own conversation is on screen
         }
     }
     /// The linked machine the conversation on screen lives on, nil for this machine's own. What acts there is in README "The native reader", *Other machines' conversations*.
@@ -170,7 +171,7 @@ public struct WritesKit {
     /// that is out); whether the header has a conversation picker and a star (a Watch column has neither: its conversation is chosen in the Watch bar
     /// and its model has no writer); the agent's state word for a conversation the picker lists (the app sets it; the iPhone app has none).
     @Published var navigation = ReaderNavigation()
-    @Published public var hasPicker = true
+    @Published public var hasPicker = true { didSet { paintRuns() } }
     /// The header says a line for each linked machine. Off where the window already says them (Conn's title bar).
     @Published public var showsMachineLines = true
     /// A reply landed while the window was away from the end (`NewReplyRules`).
@@ -198,7 +199,7 @@ public struct WritesKit {
     public let copyOnSelect = CopyOnSelect()
 
     /// D1: the message bar's state (`Send/MessageBarModel.swift`); nil where a reader has no bar, and the bar is not drawn (a Watch column's bar is drawn by the column, outside its cover, slice E2).
-    @Published public var bar: MessageBarModel? { didSet { if let bar { wirePermissions(bar); wireDictation(bar) }; bar?.machines = machines; bar?.setConversation(entry); watchBar(); watchBarSender() } }
+    @Published public var bar: MessageBarModel? { didSet { if let bar { wirePermissions(bar); wireDictation(bar) }; bar?.machines = machines; bar?.setConversation(entry); watchBar(); watchBarSender(); paintRuns() } }
     /// The bar's changes, which move the faded copies at the end of the text (ROADMAP N174, `ReaderModel+Pending.swift`).
     var barWatch: AnyCancellable?
     /// The conversation whose turns are in the text now: a faded copy is laid under its own conversation and no other.
@@ -229,7 +230,7 @@ public struct WritesKit {
 
     // Q10 (the Documents view; `ReaderModel+Documents.swift`): the files listed, the view's and the folder's state, the file on screen with its own text
     // view and headings, the machines the index names, and the choices the app keeps.
-    @Published public internal(set) var listedDocuments: [DocFiles.Entry] = []
+    @Published public internal(set) var documentList = DocumentList()
     @Published public var documentsView = DocumentsState()
     @Published public internal(set) var folderView = FolderState()
     @Published public internal(set) var documentContent: DocumentContent = .empty
@@ -253,6 +254,10 @@ public struct WritesKit {
     /// runs, not between launches, as on the page.
     @Published public internal(set) var showWakes = false
     var rebuildTask: Task<Void, Never>?
+
+    /// Row 83 (`ReaderModel+Runs.swift`): the config folder of each session with a live pane, as `state` last listed them; nil until it answered.
+    var paneFolders: [String: String]? { didSet { paintRuns() } }
+    var readingPanes = false
 
     // MARK: Slice setup
     // One line per slice, in the same order, in `setUpSlices()` (called at the end of `init`).
@@ -406,6 +411,7 @@ public struct WritesKit {
         if header.builtAt != index.asOf { header.builtAt = index.asOf }
         noteHeaderSheets(index)
         noteMachines(index.machines)
+        paintRuns()  // row 83: a machine that stopped or started answering
         answerSheet.noteIndex(index)  // D4: a sheet that is open takes in a rebuild
         permissions.noteMachines(index.machines)  // Q11
     }
@@ -482,7 +488,8 @@ public struct WritesKit {
         guard gen == generation else { return }
         turnsByUID = Dictionary(turns.map { ($0.uid, $0) }, uniquingKeysWith: { _, b in b })
         search.learn(conversation: e.id, turns: turns)  // Q5 part B: every turn is in hand
-        noteDocuments(conv)
+        await noteDocuments(conv)
+        guard gen == generation else { return }
         noteCounts(turns, complete: true)
         if let hook = afterBuild { await hook() }
         guard gen == generation else { return }
@@ -557,6 +564,7 @@ public struct WritesKit {
         generation += 1
         openTask?.cancel(); wholeTask?.cancel(); pollTask?.cancel(); saveTask?.cancel(); outputsTask?.cancel()
         openTask = nil; wholeTask = nil; pollTask = nil; saveTask = nil; outputsTask = nil
+        documentWork.listRequest += 1  // a list of files being made for this column is not taken
         setVisible(false)  // the marks' and the permission asks' reads stop too
         controller.onInstalledChange = nil  // a closed column's view may still move: nothing of it starts again
         turnsByUID = [:]
@@ -1001,6 +1009,7 @@ public struct WritesKit {
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
                 guard !Task.isCancelled, let self else { return }
                 await self.pollOnce()
+                self.beatPanes()
             }
         }
     }
@@ -1103,7 +1112,9 @@ public struct WritesKit {
     public func apply(_ conv: LiveConversation, gen: Int? = nil) async {
         let gen = gen ?? generation
         // Before the turns are compared: the files a conversation lists can change with no turn changing (a leader's task files).
-        if gen == generation { noteDocuments(conv) }
+        if gen == generation { await noteDocuments(conv) }
+        // Another conversation may be on screen by now: the list is made off the main thread.
+        guard gen == generation else { return }
         let old = (controller.uids, controller.hashes)
         let new = conv.turns
         // Q6: a slot is known by the hash its turn's slot has (a closed run's row by its members), not by the turn's own.

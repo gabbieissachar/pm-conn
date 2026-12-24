@@ -80,6 +80,9 @@ import AppKit
 
     // MARK: The text
 
+    /// The turn buttons a far turn draws: the reader's own, and the Sheet button on a turn that has one. Never the Sheet mark or Re-render.
+    static func farButtons(_ t: Turn) -> Set<String> { Set(["pin", "hide", "queue", "reply"] + (t.sheet.isEmpty ? [] : ["sheet"])) }
+
     /// The names of the turn buttons among the links.
     func buttons(_ links: [String]) -> Set<String> {
         Set(links.compactMap { link in
@@ -101,7 +104,7 @@ import AppKit
                 let listed = Set((t.documents + t.inputDocuments).map(\.path))
                 let files = drawn.compactMap { link -> String? in if case .file(let path)? = URL(string: link).flatMap(ReaderAction.init) { return path }; return nil }
                 #expect(files.allSatisfy(listed.contains) && (files.isEmpty || !listed.isEmpty), "\(t.uid) \(open) \(files)")
-                #expect(buttons(drawn) == ["pin", "hide", "queue", "reply"], "no answer sheet: \(t.uid) \(open) \(buttons(drawn))")
+                #expect(buttons(drawn) == Self.farButtons(t), "\(t.uid) \(open) \(buttons(drawn))")
             }
         }
         #expect(far[1].documents.isEmpty && far[0].documents.count == 2, "one turn lists no file")
@@ -116,7 +119,7 @@ import AppKit
         // The folded forms a find or a click opens are built apart from the turn's text.
         for t in far {
             for d in FoldText.details(turn: t, open: []) {
-                for drawn in [links(d.target), links(d.actual)] { #expect(!buttons(drawn).contains("sheet"), "\(t.uid)") }
+                for drawn in [links(d.target), links(d.actual)] { #expect(t.sheet.isEmpty ? !buttons(drawn).contains("sheet") : buttons(drawn).isSubset(of: Self.farButtons(t)), "\(t.uid)") }
             }
         }
     }
@@ -136,7 +139,7 @@ import AppKit
         let farKept = BuildCache.load(ReaderModel.cacheFolder(in: cache, withMarks: true), id: far.cacheKey)
         let localKept = BuildCache.load(ReaderModel.cacheFolder(in: cache, withMarks: true), id: local.cacheKey)
         #expect(farKept.count == 3 && localKept.count == 3)
-        #expect(farKept.values.allSatisfy { !buttons(links($0)).contains("sheet") })
+        #expect(farKept.values.filter { buttons(links($0)).contains("sheet") }.count == 1, "the one turn that has a sheet")
         #expect(farKept.values.contains { buttons(links($0)) == ["pin", "hide", "queue", "reply"] }, "the reader's own buttons, as the screen draws them")
         #expect(localKept.values.contains { !acting(links($0)).isEmpty })
     }
@@ -159,8 +162,6 @@ import AppKit
         #expect(FarRules.sendReason(FX.farUpMachine, in: m, timeZone: Self.utc) == nil && FarRules.uploadReason(FX.farUpMachine, in: m) == nil)
         #expect(FarRules.sendReason(FX.farDownMachine, in: m, timeZone: Self.utc) == "lab-2 is not reachable since 14:10: Send is off, nothing is queued.")
         #expect(FarRules.sendReason(FX.farOldMachine, in: m, timeZone: Self.utc) == "lab-3 needs an update before it can take a Send from here. Copy still works.")
-        #expect(FarRules.sheetLine(FX.farUpMachine, in: m, timeZone: Self.utc) == "The answer sheet of a conversation on lab-1 is sent from the web reader page.")
-        #expect(FarRules.sheetLine(FX.farDownMachine, in: m, timeZone: Self.utc) == "lab-2 is not reachable since 14:10. Nothing is queued for it.")
         // Why a star, a pin or a hidden part cannot change there: the page's three lines (`keptReason`).
         #expect(FarRules.keptReason(nil, "a star", in: m) == nil)
         #expect(FarRules.keptReason(FX.farUpMachine, "a star", in: m) == nil && FarRules.keptReason(FX.farUpMachine, "what is hidden", cap: "hidden", in: m) == nil)
@@ -586,26 +587,6 @@ import AppKit
         m.show(session: Self.localID)
         try await until { m.phase == .ready && m.whole && m.session == Self.localID }
         #expect(m.canMessageAboutDocument)
-    }
-
-    @Test func aSheetListedForAFarConversationIsNotOfferedAndCannotSend() async throws {
-        // The reader lists no far sheet to this app today: this is the app's own guard, for the day it does.
-        let far = FX.Conversation(id: FX.farSession, pane: "far-review", exchanges: FX.farExchanges(id: FX.farSession), answerSheets: [SheetEnv.sheet()], machine: FX.farUpMachine)
-        let (m, _, sender) = try await model([Self.local, far])
-        #expect(!m.hasAnswerSheet)
-        m.openNewestAnswerSheet()
-        #expect(!m.answerSheet.isOpen)
-        // Opened all the same, its Send stays off and posts nothing.
-        m.answerSheet.open("")
-        await m.answerSheet.opened()
-        m.answerSheet.pick("A1", "a")
-        #expect(!m.answerSheet.message.isEmpty)
-        #expect(m.answerSheet.sendReason == "The answer sheet of a conversation on lab-1 is sent from the web reader page.")
-        #expect(!m.answerSheet.canSend)
-        m.answerSheet.send()
-        try await Task.sleep(nanoseconds: 100_000_000)
-        let sheetCalls = await sender.calls.count, farCalls = await sender.farCalls.count
-        #expect(sheetCalls == 0 && farCalls == 0, "nothing was sent")
     }
 
     @Test func anObjectUnderAMachinesFolderIsThatMachinesWhateverTheFieldSays() throws {

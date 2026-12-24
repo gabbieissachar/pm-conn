@@ -1,7 +1,7 @@
 // The made-up conversations of other machines (multi-machine slice X1): the `machines` block of a node with links, with this machine, one that is
 // up, one that does not answer and one that needs an update, and the conversations two of them list. A far conversation is written as the reader
-// serves it to a caller that sends the machines header: under `m/<machine>/s/`, its files listed with that machine in their ids. No answer sheet:
-// this app shows none for another machine. Every word is invented.
+// serves it to a caller that sends the machines header: under `m/<machine>/s/`, its files listed with that machine in their ids, and its answer
+// sheet (the first one's asking reply has a typed ask) under `m/<machine>/a/`. Every word is invented.
 import Foundation
 
 extension FakeReaderData {
@@ -58,19 +58,42 @@ extension FakeReaderData {
             turn(0, "Run the checks and write down what you found.",
                  "The checks pass. The notes are in \(farPath) and the table is in `\(farDataPath)`.\n\n```sh\nmake test\n```",
                  ["documents": [FarFileID.plan, FarFileID.data]], steps: [ran]),
-            turn(1, "What is left to do?", para(120, "note") + "\n\n" + asking, ["verdict": "needs-you", "ask_state": "open", "ask_lines": [3]]),
+            turn(1, "What is left to do?", para(120, "note") + "\n\n" + asking,
+                 ["verdict": "needs-you", "ask_state": "open", "ask_lines": [3], "typed": ["cards": farCalls.count], "sheet": farSheetID(id),
+                  "sheet_count": farCalls.count, "sheet_cards": farCalls.map { ["key": $0.key, "q": $0.question, "rec": $0.options[0]] }]),
             turn(2, "Sum it up in one line.", "Done: the list is in `\(farPath)`.", ["documents": [FarFileID.plan, FarFileID.page, FarFileID.shot]]),
         ]
     }
 
     public static func farOutputs(id: String) -> [String: String] { ["\(uid(id, 0)):0": "12 passed\n0 failed\nok"] }
 
+    /// When the far asking reply was written, and the id its turn's link and its sheet carry.
+    public static let farAskedAt = 1_796_900_000.0 + 660
+    public static func farSheetID(_ id: String = farSession) -> String { "\(id.prefix(8)):\(Int(farAskedAt))" }
+    /// The far asking reply's two calls; the first names a path of that machine.
+    static let farCalls: [(key: String, question: String, options: [String])] = [
+        ("A1", "Replace \(farPath) with the new list?", ["yes", "no"]), ("A2", "Keep the old list as a copy?", ["keep", "drop"]),
+    ]
+
+    /// The far conversation's `a/` object: a typed ask whose first call is held in that machine's backlog. Its `session` is the conversation's, as the
+    /// near node sets it.
+    public static func farQuestionnaire(id: String = farSession) -> [String: Any] {
+        var cards = farCalls.map { c in sheetCard(c.key, c.question, c.options.enumerated().map { ($0.element, "", $0.offset == 0) }, recommended: c.options[0]) }
+        cards[0]["typed"] = ["state": "open", "gate": ["task": "list-move", "mode": "release", "state": "open", "reason": "waiting for your call on the list"]] as [String: Any]
+        return ["title": "The new list", "intro": "Two calls about the list.", "cards": cards, "groups": [Any](), "resolved": [Any](), "locked": [Any](),
+                "corrections": [Any](), "left_out": [Any](), "session": id, "at": farAskedAt, "reply": "Should I replace the list?", "sent": [String: Any](),
+                "typed": ["sha": "1f2e3d4c", "kind": "decision", "home": "main", "created_at": farAskedAt - 30,
+                          "writer": ["role": "leader", "session": "9a8b7c6d", "task": "list-move", "captain_driven": false],
+                          "checks": ["linked": true, "unmodified": true, "writer": true], "chat": [Any](), "lag": [Any](), "closed": [Any](), "open": ["A1", "A2"]] as [String: Any]]
+    }
+
     /// The three far conversations, in list order: a working one and an idle one on the machine that is up, one on the machine that is down.
     public static func farConversations() -> [Conversation] {
         func pane(_ label: String, _ status: String) -> [String: Any] { ["pane": ["label": label, "live": true, "status": status]] }
         return [
             Conversation(id: farSession, pane: "far-review", exchanges: farExchanges(id: farSession), outputs: farOutputs(id: farSession),
-                         objectFields: ["documents": farDocuments()], needs: 1, entryFields: pane("far-review", "working"), machine: farUpMachine),
+                         objectFields: ["documents": farDocuments()], needs: 1, answerSheets: [farQuestionnaire()], entryFields: pane("far-review", "working"),
+                         machine: farUpMachine),
             Conversation(id: farIdleSession, pane: "far-notes", exchanges: exchanges(id: farIdleSession, turns: 4, seed: 71, start: 1_796_800_000),
                          entryFields: pane("far-notes", "idle"), machine: farUpMachine),
             Conversation(id: farDownSession, pane: "far-build", exchanges: exchanges(id: farDownSession, turns: 3, seed: 72, start: 1_796_700_000),

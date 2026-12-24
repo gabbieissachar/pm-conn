@@ -1,6 +1,6 @@
 // Multi-machine X1 and X2 on the phone: another machine's conversation opens, the picker and the header say which machine it is on and how that
-// machine is, its turns have their own buttons and its star is kept on that machine. The phone has no window title bar, so the machine lines are
-// under the reader's header. The star and the bar go to the stand-ins this app holds: they talk to no reader and no other machine.
+// machine is, its turns have their own buttons, its answer sheet opens and its star is kept on that machine. The phone has no window title bar, so the
+// machine lines are under the reader's header. The star and the bar go to the stand-ins this app holds: they talk to no reader and no other machine.
 import SwiftUI
 import UIKit
 
@@ -24,9 +24,20 @@ extension PhoneCheck {
             if case .turn(let name, _) = action, ["pin", "hide", "queue", "reply", "sheet"].contains(name) { buttons.insert(name) }
         }
         let chips = c.linkCount(prefix: "conn-reader:turn?a=doc", inTurn: FX.uid(FX.farSession, 0))
-        report("a far turn has Pin, Hide, Queue and Reply, no answer sheet button, its file chips, and no path is a link on this device",
-               buttons == ["pin", "hide", "queue", "reply"] && files.isEmpty && chips > 0, "buttons=\(buttons.sorted()) files=\(files) chips=\(chips)")
+        report("a far turn has Pin, Hide, Queue and Reply, its answer sheet button, its file chips, and no path is a link on this device",
+               buttons == ["pin", "hide", "queue", "reply", "sheet"] && files.isEmpty && chips > 0, "buttons=\(buttons.sorted()) files=\(files) chips=\(chips)")
         shot("phone-machines-far")
+        r.openNewestAnswerSheet()
+        await r.answerSheet.opened()
+        r.answerSheet.pick("A1", "yes")
+        report("another machine's answer sheet opens, and says which machine its answers go to",
+               r.answerSheet.current?.machine == FX.farUpMachine && r.answerSheet.canSend && r.answerSheet.why?.text == "Send goes straight to far-review in Herdr on lab-1.",
+               "machine=\(r.answerSheet.current?.machine ?? "none") why=\(r.answerSheet.why?.text ?? "none")")
+        await wait(0.4)
+        shot("phone-machines-sheet")
+        r.answerSheet.clear()
+        r.answerSheet.close()
+        await wait(0.3)
         let writer = r.writer as? FixtureReaderWriter
         await r.toggleStar()
         let star = await writer?.calls.last?.json
