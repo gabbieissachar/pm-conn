@@ -12,7 +12,15 @@ public struct OutgoingMessage: Equatable, Sendable {
     public var text: String
     public var images: [String]
     public var photoCount: Int
-    public init(text: String, images: [String] = [], photoCount: Int = 0) { self.text = text; self.images = images; self.photoCount = photoCount }
+    /// The linked machine the message goes to, read once when Send was pressed; nil for this Mac. Nothing read later changes it.
+    public var machine: String?
+    /// The waiting photos by name and size, in order: how a message for another machine is known again.
+    public var photoNames: [KeptSends.PhotoName] = []
+    /// The ids an earlier try of this message saved its photos under on that machine, so they are not uploaded again.
+    public var keptImages: [String] = []
+    public init(text: String, images: [String] = [], photoCount: Int = 0, machine: String? = nil) {
+        self.text = text; self.images = images; self.photoCount = photoCount; self.machine = machine
+    }
     /// The message carries photos, uploaded or still to be.
     public var hasImages: Bool { !images.isEmpty || photoCount > 0 }
 }
@@ -22,7 +30,13 @@ public struct HeldMessage: Equatable, Sendable {
     public var sid: String
     public var message: OutgoingMessage
     public var at: Double
-    public init(sid: String, message: OutgoingMessage, at: Double) { self.sid = sid; self.message = message; self.at = at }
+    /// The send id this message carries again, when Retry was pressed.
+    public var retry: String?
+    /// A Retry of words kept apart from the box: nothing of the box, the batch or the photos goes with it or is cleared for it.
+    public var apart = false
+    /// These words may already be in the far pane with other photos: the window's line says so.
+    public var otherPhotos = false
+    public init(sid: String, message: OutgoingMessage, at: Double, retry: String? = nil) { self.sid = sid; self.message = message; self.at = at; self.retry = retry }
 }
 
 /// A conversation's one message on its way: in its Undo window, then being sent.
@@ -100,8 +114,17 @@ public extension SendHoldObserver {
     /// them, and a Dismiss takes one from all of them.
     var sentCopies: [SentCopy] = []
     private var copyCounter = 0
+    private var kept: KeptSends?
 
     public init(clock: SendClock) { self.clock = clock }
+
+    /// The send ids of messages for other machines that no answer has settled: one list for every bar of a launch, kept in the first bar's storage.
+    func keptSends(in storage: DraftStorage) -> KeptSends {
+        if let kept { return kept }
+        let made = KeptSends(storage: storage, now: { [clock] in clock.now() })
+        kept = made
+        return made
+    }
 
     /// Tells `observer` what happens to every conversation's send, for as long as it lives (it is held weakly).
     public func add(_ observer: SendHoldObserver) {

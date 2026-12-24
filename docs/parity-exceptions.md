@@ -25,7 +25,6 @@ header.hidden | pending Q4 | 17 | the folded icon has the page's tooltip and lab
 overlay.copy | pending Q4 | 27 | the page's floating Copy chip is not in the native reader
 dock.close | pending Q7 | 21 | the words and tooltip match; the Esc key is named only inside the tooltip, which the registry cannot read
 fillLine.button | pending Q7 | 21 | the tooltips match; the view puts the line's words together
-dock.retry | decided E21 | 51 | the native bar has no Retry
 dock.session-details | pending unowned | 83 | the session chip; the native message bar has none
 dock.session-details.2 | pending unowned | 83 | the chip's card
 dock.account | pending unowned | 83 | a term of the chip's card

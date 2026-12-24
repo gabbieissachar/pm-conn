@@ -14,10 +14,10 @@ extension FakeReaderData {
     /// When the machine that does not answer stopped answering, and when its list last changed: half an hour and an hour before the index was built.
     public static let farDownSince = 1_797_000_000.0 - 1800, farListedAt = 1_797_000_000.0 - 3600
 
-    /// The index's `machines` block: this machine first, as the reader writes it.
+    /// The index's `machines` block: this machine first, as the reader writes it, with what the other nodes' hellos say they can do.
     public static func fixtureMachines() -> [[String: Any]] {
         [["id": "here", "label": "here", "self": true, "status": "up"],
-         ["id": farUpMachine, "label": farUpMachine, "tier": "admin", "status": "up", "sessions": 3, "shadowed": 1, "as_of": 1_797_000_000.0],
+         ["id": farUpMachine, "label": farUpMachine, "tier": "admin", "status": "up", "sessions": 3, "shadowed": 1, "as_of": 1_797_000_000.0, "caps": ["send", "upload", "files"]],
          ["id": farDownMachine, "label": farDownMachine, "tier": "peer", "status": "down", "since": farDownSince, "listed_at": farListedAt, "sessions": 1],
          ["id": farOldMachine, "label": farOldMachine, "tier": "peer", "status": "needs_update", "mine": ["api": 6], "theirs": ["api": 4], "sessions": 0]]
     }

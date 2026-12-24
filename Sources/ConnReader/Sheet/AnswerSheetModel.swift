@@ -415,8 +415,8 @@ import Combine
     /// Why Send is off for now, in the page's words, or nil. Copy works whatever this says.
     public var sendReason: String? {
         guard let bar else { return "This reader has no way to send, so Send is off. Copy still works." }
-        // Another machine's conversation is read only: a Send from here would go to this Mac's pane.
-        if let machine = (host?.sheetEntry ?? entry)?.machine { return FarRules.barLine(machine, in: bar.machines) }
+        // The sheet does not send to another machine yet: a Send from here would go to this Mac's pane.
+        if let machine = (host?.sheetEntry ?? entry)?.machine { return FarRules.sheetLine(machine, in: bar.machines) }
         guard bar.sender != nil else { return WritesWords.controlOff }
         if let e = host?.sheetEntry ?? entry, case .refused(let why) = bar.gate.readiness(for: e) { return why }
         if bar.flight { return SendRefusal.words(code: "busy", message: "") }

@@ -44,8 +44,9 @@ public protocol ReaderSending: Sendable {
 public enum SendRefusal {
     /// The reader typed the message and the session's log never took it.
     public static func notTaken(_ label: String) -> String {
-        "\(label) did not take that message. It is back in your box: check the pane before you send it again."
+        "\(label) did not take that message. \(backInBox)"
     }
+    static let backInBox = "It is back in your box: check the pane before you send it again."
 
     public static func words(code: String, message: String) -> String {
         if !message.isEmpty { return message }

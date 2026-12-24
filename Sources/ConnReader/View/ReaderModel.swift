@@ -89,7 +89,7 @@ public struct WritesKit {
             bar?.setConversation(entry); noteHeaderEntry(entry); search.conversationChanged(to: entry?.id)
         }
     }
-    /// The linked machine the conversation on screen lives on, nil for this machine's own. Such a conversation is read only (multi-machine X1).
+    /// The linked machine the conversation on screen lives on, nil for this machine's own. Only the message bar acts there (multi-machine X2).
     @Published public private(set) var farMachine: String?
     /// The next look reads the conversation on screen again though its stamp has not moved: its machine did not answer meanwhile, or what
     /// was read was a copy the node kept from before, so what is on screen may be behind it.
@@ -1039,8 +1039,13 @@ public struct WritesKit {
         if !up { farReadWhileAway = true }
         // Another machine that answers again is read once more, as the page does: a kept copy can carry the stamp of its last list.
         let again = up && farReadWhileAway
-        guard let fresh = index.conversations.first(where: { $0.id == e.id }) ?? session.flatMap({ index.entry(forSession: $0) }),
-              fresh.stamp != e.stamp || fresh.object != e.object || again else { noteSynced(); return }
+        guard let fresh = index.conversations.first(where: { $0.id == e.id }) ?? session.flatMap({ index.entry(forSession: $0) }) else { noteSynced(); return }
+        guard fresh.stamp != e.stamp || fresh.object != e.object || again else {
+            // The list can say something new of a conversation whose content stands: the far pane's state, which the bar's Send goes by.
+            if fresh != e { entry = fresh; if let p = fresh.pane { title = p } }
+            noteSynced()
+            return
+        }
         let conv: LiveConversation
         do { conv = try await source.conversation(of: fresh) } catch {
             if gen == generation && !Task.isCancelled { noteUnread(fresh, error) }

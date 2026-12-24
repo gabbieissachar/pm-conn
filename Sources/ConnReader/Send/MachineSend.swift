@@ -63,8 +63,14 @@ public struct FarVerdict: Equatable, Sendable {
     public let fate: Fate
     /// The machine no longer has a saved photo the message named (`image_gone`): they are uploaded again before the next try.
     public let photosGone: Bool
+    /// The words may be in the far pane, or are there: brought back beside something written since, they are kept apart from it. A verdict that
+    /// offers Retry is always one of these.
+    public let mayBeThere: Bool
 
-    public init(_ bar: Bar, _ fate: Fate, photosGone: Bool = false) { self.bar = bar; self.fate = fate; self.photosGone = photosGone }
+    public init(_ bar: Bar, _ fate: Fate, photosGone: Bool = false, mayBeThere: Bool? = nil) {
+        self.bar = bar; self.fate = fate; self.photosGone = photosGone
+        if case .back(_, let retry) = bar { self.mayBeThere = mayBeThere ?? retry } else { self.mayBeThere = mayBeThere ?? false }
+    }
 }
 
 public enum FarSendRules {
@@ -72,7 +78,18 @@ public enum FarSendRules {
     static let noAnswerAgain = "\(firstTry) No answer came back this time either."
     static let noAnswerFromReader = "Not confirmed: the reader did not answer. It may have been sent."
     static let lookFirst = "\(firstTry) Look at the pane before you send it again."
+    /// What a bar says of a message an earlier launch sent and never heard about.
+    static let leftOver = "Not confirmed: an earlier try of this message may have been sent."
+    static let leftOverPhotos = "\(leftOver) Its photos are no longer held: look at the pane before you send it again."
+    /// And of one that was still being made ready when the app closed: nothing was asked of any pane.
+    static let neverLeft = "Not sent: the app closed before this message left."
+    static let neverLeftPhotos = "\(neverLeft) Add its photos again."
     static let maybeSent = "It may have been sent. Look at the pane; send it again only if it is not there."
+    static let pressAgain = " Press Send again to send it once more."
+    /// A verdict's words as a bar says them of text it keeps apart from the box: what speaks of the box is left out.
+    static func apartFromBox(_ words: String) -> String {
+        words.replacingOccurrences(of: pressAgain, with: "").replacingOccurrences(of: SendRefusal.backInBox, with: "Check the pane before you send it again.")
+    }
 
     static func alreadySent(_ machine: String, at: Double?, now: Double, retry: Bool, timeZone: TimeZone) -> String {
         // An id is kept for days, so the time of another day is said with its date: alone it reads as today's.
@@ -81,7 +98,7 @@ public enum FarSendRules {
             let day = RunRows.shortDay(at, timeZone)
             return (day == RunRows.shortDay(now, timeZone) ? "" : " on \(day)") + " at " + MachineLine.clock(at, timeZone: timeZone)
         } ?? ""
-        let what = retry ? "the first try reached \(machine). Nothing was typed again." : "nothing was typed. Press Send again to send it once more."
+        let what = retry ? "the first try reached \(machine). Nothing was typed again." : "nothing was typed.\(pressAgain)"
         return "Already sent\(when): \(what)"
     }
 
@@ -91,28 +108,31 @@ public enum FarSendRules {
     public static func verdict(_ reply: FarReply, machine: String, retry: Bool, unanswered: Bool, now: Double,
                                timeZone: TimeZone = .current) -> FarVerdict {
         // This try added no doubt. An earlier unanswered try keeps it, and Retry.
-        func saidNo(_ reason: String, again: String? = nil, photosGone: Bool = false) -> FarVerdict {
+        func saidNo(_ reason: String, again: String? = nil, photosGone: Bool = false, mayBeThere: Bool = false) -> FarVerdict {
             unanswered ? FarVerdict(.back(words: "\(firstTry) \(again ?? reason)", retry: true), .kept, photosGone: photosGone)
-                       : FarVerdict(.back(words: reason, retry: false), .kept, photosGone: photosGone)
+                       : FarVerdict(.back(words: reason, retry: false), .kept, photosGone: photosGone, mayBeThere: mayBeThere)
         }
         func silent(_ words: String) -> FarVerdict { FarVerdict(.back(words: unanswered ? noAnswerAgain : words, retry: true), .unanswered) }
 
         switch reply {
         case .answered(let info, let already, let at):
-            if info.delivery == .notDelivered { return FarVerdict(.back(words: SendRefusal.notTaken(info.label), retry: false), .settled) }
+            // Typed, and the agent's log never took it: the far ledger files that as maybe.
+            if info.delivery == .notDelivered { return FarVerdict(.back(words: SendRefusal.notTaken(info.label), retry: false), .settled, mayBeThere: true) }
             guard already else { return FarVerdict(.sent(info, note: nil), .settled) }
             let words = alreadySent(machine, at: at, now: now, retry: retry, timeZone: timeZone)
-            return FarVerdict(retry ? .sent(info, note: words) : .back(words: words, retry: false), .settled)
+            return FarVerdict(retry ? .sent(info, note: words) : .back(words: words, retry: false), .settled, mayBeThere: !retry)
         case .refused(_, let code, let message):
             switch code {
             // The ledger's own words: it knows when the message was being typed.
-            case "maybe_sent": return FarVerdict(.back(words: message.isEmpty ? maybeSent : message, retry: false), .settled)
-            case "send_id_reused": return FarVerdict(.back(words: lookFirst, retry: false), .settled)
+            case "maybe_sent": return FarVerdict(.back(words: message.isEmpty ? maybeSent : message, retry: false), .settled, mayBeThere: true)
+            case "send_id_reused": return FarVerdict(.back(words: lookFirst, retry: false), .settled, mayBeThere: true)
             // The near node asked the far one and heard nothing.
             case "peer_unconfirmed": return silent("Not confirmed: \(machine) did not answer. It may have been sent.")
             default:
                 return saidNo(message.isEmpty ? "The reader said no (\(code)). Look at the pane before you send it again." : message,
-                              again: code == "peer_down" ? "\(machine) is not reachable now." : nil, photosGone: code == "image_gone")
+                              again: code == "peer_down" ? "\(machine) is not reachable now." : nil, photosGone: code == "image_gone",
+                              // The far ledger files these two as maybe too: Herdr may have typed before it went quiet or failed.
+                              mayBeThere: code == "herdr_failed" || code == "internal")
             }
         case .notSent(let why):
             return saidNo(why)

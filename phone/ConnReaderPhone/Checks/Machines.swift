@@ -1,6 +1,6 @@
-// Multi-machine X1 on the phone: another machine's conversation opens read only, the picker and the header say which machine it is on and how that
-// machine is, and nothing in it acts. The phone has no window title bar, so the machine lines are under the reader's header. The star goes to the
-// stand-in writer this app holds: it talks to no reader and no other machine.
+// Multi-machine X1 and X2 on the phone: another machine's conversation opens, the picker and the header say which machine it is on and how that
+// machine is, and only its message bar acts. The phone has no window title bar, so the machine lines are under the reader's header. The star and
+// the bar go to the stand-ins this app holds: they talk to no reader and no other machine.
 import SwiftUI
 import UIKit
 
@@ -29,13 +29,13 @@ extension PhoneCheck {
         let before = (await writer?.calls.count) ?? 0
         await r.toggleStar()
         let after = (await writer?.calls.count) ?? 0
-        report("the message bar is one line that says why, and the star posts nothing",
-               r.bar?.disabledReason == "Read only: this conversation is on lab-1. Send from the web reader page." && r.bar?.canSend == false && !r.canStar && after == before,
-               "reason=\(r.bar?.disabledReason ?? "none") calls=\(after - before)")
+        report("the message bar sends to that machine, and the star posts nothing",
+               r.bar?.disabledReason == nil && r.bar?.toLine == "To far-review on lab-1 \u{00B7} working" && !r.canStar && after == before,
+               "to=\(r.bar?.toLine ?? "none") reason=\(r.bar?.disabledReason ?? "none") calls=\(after - before)")
         r.show(session: FX.farDownSession)
         await until(15) { r.phase == .ready && r.whole && r.session == FX.farDownSession }
         c.scrollToBottom(); c.settle(); await wait(0.6)
-        report("a machine that does not answer is said since when", r.bar?.disabledReason?.hasPrefix("Read only: lab-2 is not reachable since ") == true, "reason=\(r.bar?.disabledReason ?? "none")")
+        report("a machine that does not answer is said since when", r.bar?.disabledReason?.hasPrefix("lab-2 is not reachable since ") == true, "reason=\(r.bar?.disabledReason ?? "none")")
         shot("phone-machines-down")
         r.show(session: FX.fixtureSessions[0])
         await until(15) { r.phase == .ready && r.whole && r.session == FX.fixtureSessions[0] }

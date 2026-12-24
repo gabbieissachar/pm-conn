@@ -192,11 +192,16 @@ struct MessageBar: View {
         let bad = status?.bad == true
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(words).font(.system(size: BarStyle.small)).foregroundStyle(BarStyle.color(bad ? BarStyle.bad : BarStyle.muted))
-                .lineLimit(bad || bar.canTurnOn ? nil : 1).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
+                .lineLimit(bad || bar.canTurnOn || bar.warnsOtherPhotos ? nil : 1).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(words)
                 .accessibilityIdentifier("native-reader-bar-status")
             if bar.canTurnOn && words == bar.visibleReason { turnOnButton }
+            if bar.canRetry {
+                small("Retry") { bar.retry() }
+                    .help("Send the same message again with the same send id: if the first try landed, nothing is typed twice")
+                    .accessibilityIdentifier("native-reader-bar-retry")
+            }
             if bar.outgoingLength > Self.countFrom {
                 Text("\(bar.outgoingLength.formatted()) / \(SendRules.maxLength.formatted())")
                     .font(.system(size: BarStyle.small, weight: bar.overLimit ? .semibold : .regular)).monospacedDigit()
@@ -242,7 +247,7 @@ struct MessageBar: View {
         HStack(alignment: .top, spacing: 8) {
             Text(kept).font(.system(size: BarStyle.small)).textSelection(.enabled).lineLimit(4)
             Spacer(minLength: 4)
-            small("Copy") { Pasteboard.copy(kept) }
+            small("Copy") { Pasteboard.copy(bar.uncertainCopy ?? kept) }.disabled(bar.uncertainCopy?.isEmpty == true)
             small("Dismiss") { bar.dismissResult() }
         }
         .padding(8).background(BarStyle.color(BarStyle.youWash), in: RoundedRectangle(cornerRadius: BarStyle.chipRadius))
@@ -306,32 +311,12 @@ struct MessageBar: View {
     }
 }
 
-/// The reader's bottom slot: the bar when the model has one. Another machine's conversation has one line in its place, which says why.
+/// The reader's bottom slot: the bar when the model has one.
 public struct MessageBarSlot: View {
     @ObservedObject var model: ReaderModel
     public init(model: ReaderModel) { self.model = model }
     public var body: some View {
-        if let bar = model.bar {
-            if let machine = model.farMachine { ReadOnlyLine(words: FarRules.barLine(machine, in: model.machines)) }
-            else { MessageBar(bar: bar).id(ObjectIdentifier(bar)) }
-        }
-    }
-}
-
-/// The bar's place for a conversation that is read only, in the bar's own surface: the rule above it, the paper, the reading column.
-struct ReadOnlyLine: View {
-    let words: String
-    var body: some View {
-        Text(words)
-            .font(.system(size: BarStyle.small)).foregroundStyle(BarStyle.color(BarStyle.muted))
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .frame(maxWidth: BarStyle.column)
-            .frame(maxWidth: .infinity)
-            .background(BarStyle.color(BarStyle.paper))
-            .overlay(alignment: .top) { Rectangle().fill(BarStyle.color(BarStyle.line)).frame(height: 1) }
-            .accessibilityIdentifier("native-reader-bar-read-only")
+        if let bar = model.bar { MessageBar(bar: bar).id(ObjectIdentifier(bar)) }
     }
 }
 

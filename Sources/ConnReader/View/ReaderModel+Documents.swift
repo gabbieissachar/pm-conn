@@ -516,7 +516,7 @@ extension ReaderModel {
         documentController.copyText(toPasteboard: path)
     }
 
-    /// "Message about this file" is offered where the bar can take the pointer: not for another machine's conversation, which is read only.
+    /// "Message about this file" is offered where the bar can take the pointer: not for another machine's conversation, whose files are not bound to their machine yet.
     public var canMessageAboutDocument: Bool { bar != nil && farMachine == nil }
 
     /// The page's "Message about this file": the message bar gets a pointer to the file, with the passage selected in it and its section.

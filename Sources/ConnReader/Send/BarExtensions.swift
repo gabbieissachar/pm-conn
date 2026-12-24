@@ -57,6 +57,9 @@ public struct BarSendStop: Error, Equatable, Sendable {
     /// The send did not go and the box holds words or a pointer by now: true when the extension takes the sent box's words (the batch files them as
     /// a comment, whatever the message was), so the box stays as it is. Asked before `sendFinished`.
     func keepUnsent(_ words: String, conversation: String, in bar: MessageBarModel) -> Bool
+    /// The extension holds something for the conversation that was not part of `sent`, which is coming back from its try. Asked before
+    /// `sendFinished`: words that may be in the pane are not put back beside it.
+    func holdsMore(than sent: OutgoingMessage, conversation: String, in bar: MessageBarModel) -> Bool
     /// The send ended. `putBack` is true when the text went back in the box (nothing was sent), so what `sendStarted` took comes back too.
     func sendFinished(_ outcome: SendOutcome, putBack: Bool, conversation: String, in bar: MessageBarModel)
     /// Pictures on the pasteboard while the box has no words to paste: true when the extension took them.
@@ -84,6 +87,7 @@ extension BarExtension {
     public func sendStarted(conversation: String, in bar: MessageBarModel) {}
     public func prepare(_ message: OutgoingMessage, conversation: String, in bar: MessageBarModel) async throws -> OutgoingMessage { message }
     public func keepUnsent(_ words: String, conversation: String, in bar: MessageBarModel) -> Bool { false }
+    public func holdsMore(than sent: OutgoingMessage, conversation: String, in bar: MessageBarModel) -> Bool { false }
     public func sendFinished(_ outcome: SendOutcome, putBack: Bool, conversation: String, in bar: MessageBarModel) {}
     public func paste(images: [PickedFile], in bar: MessageBarModel) -> Bool { false }
     public func drop(_ providers: [NSItemProvider], in bar: MessageBarModel) -> Bool { false }

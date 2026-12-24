@@ -1,7 +1,7 @@
-// `--ui-check` steps for another machine's conversation in the native reader (multi-machine slice X1, README "The native reader", *Other machines'
-// conversations*). Everything runs in this process on made-up conversations in a temporary folder (`FakeReaderData`, the far conversations and one of
-// this machine's with the same words). The star and the marks go to a recording stand-in writer and the bar to a recording stand-in sender: no reader
-// route, no pane, no other machine and no network is ever reached.
+// `--ui-check` steps for another machine's conversation in the native reader (multi-machine slices X1 and X2, README "The native reader", *Other
+// machines' conversations*). Everything runs in this process on made-up conversations in a temporary folder (`FakeReaderData`, the far conversations
+// and one of this machine's with the same words). The star and the marks go to a recording stand-in writer and the bar to a recording stand-in
+// sender: no reader route, no pane, no other machine and no network is ever reached.
 //   CONN_UI_CHECK_ONLY=native-reader-machines CONN_TEST_DEFAULTS=<id> ./run.sh --fixture --native-reader --ui-check     these steps alone
 //   CONN_UI_CHECK_SHOT_DIR=<folder>                                                                                      pictures, light and dark, wide and 300 pt
 import SwiftUI
@@ -22,16 +22,36 @@ enum NativeReaderMachinesCheck {
 
     /// The reader in a column of `width` pt, in a window that is never shown. `lines` is the iPhone's header, which says the machine lines itself.
     /// `column` is a Watch column, which has no picker and no star.
-    private static func narrowShot(_ name: String, folder: URL, session: String, dark: Bool, width: CGFloat = 300, lines: Bool = false, column: Bool = false, wait: NativeReaderCheck.Wait) async {
+    private static func narrowShot(_ name: String, folder: URL, session: String, dark: Bool, width: CGFloat = 300, lines: Bool = false, column: Bool = false, unconfirmed: Bool = false, apart: Bool = false, warned: Bool = false, wait: NativeReaderCheck.Wait) async {
         guard let dir = ProcessInfo.processInfo.environment["CONN_UI_CHECK_SHOT_DIR"] else { return }
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let m = ReaderModel(source: FolderReaderSource(folder: folder), cacheDir: nil)
         m.writer = FixtureReaderWriter()
-        m.bar = MessageBarModel(drafts: DraftStore(storage: MemoryDraftStorage()), sender: FixtureSender(), gate: OpenSendGate())
+        let sender = FixtureSender()
+        let storage = MemoryDraftStorage()
+        m.bar = MessageBarModel(drafts: DraftStore(storage: storage), sender: sender, gate: OpenSendGate())
         m.showsMachineLines = lines
         if column { m.hasPicker = false }
         m.show(session: session)
         _ = await NativeReaderCheck.until(wait, 15) { m.phase == .ready && m.whole }
+        // The line with Retry, which needs a send that got no answer; `apart` writes on while it is out.
+        if unconfirmed || apart, let bar = m.bar {
+            await sender.answerFar { _ in .noAnswer }
+            bar.holdSeconds = 0.1
+            bar.text = "are you there"
+            bar.press()
+            if apart { bar.sendNow(); bar.text = "one more thing" }
+            _ = await NativeReaderCheck.until(wait, 10) { bar.canRetry }
+        }
+        // The Undo line that warns: the same words went with a photo before and got no answer.
+        if warned, let bar = m.bar {
+            await sender.answerFar { _ in .noAnswer }
+            _ = await KeptSends(storage: storage).deliver(FarSend(session: session, machine: FX.farUpMachine, sendID: FarSend.newID(), text: "are you there"),
+                                                          photos: [KeptSends.PhotoName(name: "earlier.png", size: 1)], machine: "lab-1", using: sender)
+            bar.holdSeconds = 60
+            bar.text = "are you there"
+            bar.press()
+        }
         let win = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: width, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
         win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let host = NSHostingView(rootView: ReaderView(model: m))
@@ -39,6 +59,7 @@ enum NativeReaderMachinesCheck {
         host.frame = NSRect(x: 0, y: 0, width: width, height: 600)
         for _ in 0..<3 { host.layoutSubtreeIfNeeded(); m.controller.scrollToBottom(); m.controller.settle(); await wait(0.2) }
         await Capture.window(to: URL(fileURLWithPath: dir).appendingPathComponent(name), webSnapshots: false, of: win)
+        if warned { m.bar?.undo() }
         m.release()
     }
 
@@ -104,17 +125,46 @@ enum NativeReaderMachinesCheck {
         report("native reader machines: no button and no path link acts on this Mac", acting(c).isEmpty, "acting=\(acting(c))")
         await shot(model, "native-reader-machines-far-light.png")
 
-        // 3. Nothing is sent, starred or marked.
+        // 3. The bar says where it sends and sends there; nothing else acts on the conversation.
+        report("native reader machines: the bar of another machine's conversation names the agent and its machine",
+               bar.boxEnabled && bar.disabledReason == nil && bar.toLine == "To far-review on lab-1 \u{00B7} working", "to=\(bar.toLine ?? "none") reason=\(bar.disabledReason ?? "none")")
+        await sender.answerFar { _ in .noAnswer }
+        bar.holdSeconds = 0.3
         bar.text = "are you there"
         bar.press()
-        _ = bar.handle(.enter)
+        _ = await until(wait, 10) { bar.canRetry }
         await reader.toggleStar()
         await reader.marks.toggle(.pin, uid: FX.uid(FX.farSession, 0), part: .reply)
         await wait(0.4)
-        let sent = await sender.calls.count, wrote = await writer.calls.count
-        report("native reader machines: the bar says why it is read only and nothing is sent, starred or pinned",
-               bar.disabledReason == "Read only: this conversation is on lab-1. Send from the web reader page." && !bar.canSend && !reader.canStar
-               && reader.starDisabledReason?.hasPrefix("lab-1 keeps the stars") == true && sent == 0 && wrote == 0, "reason=\(bar.disabledReason ?? "none") sent=\(sent) wrote=\(wrote)")
+        let far = await sender.farCalls, sent = await sender.calls.count, wrote = await writer.calls.count
+        report("native reader machines: a message goes to that machine, and no star or pin does",
+               far.map(\.machine) == [FX.farUpMachine] && far.map(\.session) == [FX.farSession] && sent == 0 && wrote == 0 && !reader.canStar
+               && reader.starDisabledReason?.hasPrefix("lab-1 keeps the stars") == true, "far=\(far.map(\.machine)) sent=\(sent) wrote=\(wrote)")
+        report("native reader machines: a message with no answer is back in the box with Retry",
+               bar.canRetry && bar.text == "are you there" && bar.dockStatus()?.words == "Not confirmed: the reader did not answer. It may have been sent.", "status=\(bar.dockStatus()?.words ?? "none") text=\(bar.text)")
+        await shot(model, "native-reader-machines-retry-light.png")
+        await sender.answerFar { _ in .answered(SentInfo(label: "far-review", agent: "working", delivery: .delivered), already: false, at: nil) }
+        bar.retry()
+        _ = await until(wait, 10) { !bar.flight }
+        let again = await sender.farCalls
+        report("native reader machines: Retry sends the same id at once and empties the box",
+               again.count == 2 && again.first?.sendID == again.last?.sendID && bar.text == "" && !bar.canRetry, "calls=\(again.count) text=\(bar.text)")
+
+        // 3b. Written while a try with no answer was out: the words in doubt stay apart, and what was typed since stays alone.
+        await sender.answerFar { _ in .noAnswer }
+        bar.text = "the first words"
+        bar.press()
+        bar.sendNow()   // the request starts here, so what follows is typed while it is out
+        bar.text = "what came next"
+        _ = await until(wait, 10) { bar.uncertainText != nil }
+        report("native reader machines: words in doubt stay apart from what was typed meanwhile, with Retry",
+               bar.uncertainText == "the first words" && bar.text == "what came next" && bar.outgoing == "what came next" && bar.canRetry,
+               "apart=\(bar.uncertainText ?? "none") text=\(bar.text) status=\(bar.dockStatus()?.words ?? "none")")
+        await wait(0.4)
+        await shot(model, "native-reader-machines-apart-light.png")
+        bar.dismissResult()
+        bar.text = ""
+        bar.holdSeconds = SendHold.defaultSeconds
 
         // 4. A step's output is read from that machine's file.
         reader.openStep(0, atTurn: c.uids.firstIndex(of: FX.uid(FX.farSession, 0)) ?? 0)
@@ -129,8 +179,8 @@ enum NativeReaderMachinesCheck {
         // 5. A machine that does not answer.
         await show(FX.farDownSession)
         report("native reader machines: a conversation of a machine that does not answer says since when, and that nothing is queued",
-               reader.farMachine == FX.farDownMachine && bar.disabledReason?.hasPrefix("Read only: lab-2 is not reachable since ") == true
-               && bar.disabledReason?.hasSuffix("Nothing is queued for it.") == true, "reason=\(bar.disabledReason ?? "none")")
+               reader.farMachine == FX.farDownMachine && bar.disabledReason?.hasPrefix("lab-2 is not reachable since ") == true
+               && bar.disabledReason?.hasSuffix("Send is off, nothing is queued.") == true && bar.boxEnabled, "reason=\(bar.disabledReason ?? "none")")
         await shot(model, "native-reader-machines-down-light.png")
 
         // 6. Pictures: dark, and a column of 300 pt, with and without the header's own machine lines (the iPhone's).
@@ -143,6 +193,9 @@ enum NativeReaderMachinesCheck {
         model.appearance = .light; await wait(0.6)
         await narrowShot("native-reader-machines-300-far-light.png", folder: dir, session: FX.farSession, dark: false, wait: wait)
         await narrowShot("native-reader-machines-300-down-dark.png", folder: dir, session: FX.farDownSession, dark: true, wait: wait)
+        await narrowShot("native-reader-machines-300-retry-light.png", folder: dir, session: FX.farSession, dark: false, unconfirmed: true, wait: wait)
+        await narrowShot("native-reader-machines-300-apart-light.png", folder: dir, session: FX.farSession, dark: false, apart: true, wait: wait)
+        await narrowShot("native-reader-machines-300-warned-light.png", folder: dir, session: FX.farSession, dark: false, warned: true, wait: wait)
         await narrowShot("native-reader-machines-300-watch-light.png", folder: dir, session: FX.farSession, dark: false, column: true, wait: wait)
         await narrowShot("native-reader-machines-360-lines-light.png", folder: dir, session: FX.farDownSession, dark: false, width: 360, lines: true, wait: wait)
         await narrowShot("native-reader-machines-360-lines-dark.png", folder: dir, session: FX.farSession, dark: true, width: 360, lines: true, wait: wait)

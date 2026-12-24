@@ -54,6 +54,7 @@ public enum ParityWords {
         ParityWord("header.answer-sheet-go", text: "Answer sheet \u{2192}", title: "Answer sheet", in: ["View/ReaderHeader.swift"]),
         // The message bar: Add, Now, Keep, and its keys
         ParityWord("dock.add", text: "Add | Now | Keep", title: "Add to the batch and write the next comment (Cmd+Enter or Ctrl+Enter) | Send this message now (Enter; Cmd+Enter or Ctrl+Enter) | Do not send the command (Esc)", key: "Cmd+Enter or Ctrl+Enter", in: ["View/MessageBar.swift", "View/BatchView.swift"]),
+        ParityWord("dock.retry", text: "Retry", title: "Send the same message again with the same send id: if the first try landed, nothing is typed twice", in: ["View/MessageBar.swift"]),
         ParityWord("dock-text.escape", text: "Escape", key: "Escape", in: ["View/MessageBar.swift"]),
         ParityWord("dock-text.enter", text: "Enter", key: "Enter", in: ["View/MessageBar.swift"]),
         // A reply card: its tags, asks box, fold and stop note

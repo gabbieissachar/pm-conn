@@ -18,6 +18,8 @@ import UniformTypeIdentifiers
 
     private weak var bar: MessageBarModel?
     private var carried: [String: [Int]] = [:]
+    /// The photos the held message had when Send was pressed, until its Undo window ends.
+    private var composedFrom: [String: [Int]] = [:]
     private var lastConversation: String?
     private var thumbs: [Int: CGImage] = [:]
     /// The photos whose picture has been asked for, so a change in the store does not decode one twice.
@@ -43,23 +45,30 @@ import UniformTypeIdentifiers
     public var photos: [Photo] { bar?.home.map { store.list($0) } ?? [] }
 
     /// Photos can be added now: the bar can send (writes on) and nothing is held or on its way.
-    public var canAdd: Bool { bar.map { $0.uploader != nil && $0.sender != nil && $0.boxEnabled && !$0.flight && !$0.sendingHere && $0.entry != nil } ?? false }   // a sender too: with writes off the box takes a draft (slice Q1) but no photo can be added
+    public var canAdd: Bool { bar.map { $0.uploader != nil && $0.sender != nil && $0.boxEnabled && !$0.flight && !$0.sendingHere && $0.entry != nil && machineReason($0) == nil } ?? false }   // a sender too: with writes off the box takes a draft (slice Q1) but no photo can be added
 
     /// What the button's help says when it is off.
     public var offReason: String? {
         guard let bar else { return nil }
-        if bar.sender == nil || bar.uploader == nil { return WritesWords.controlOff }
-        if bar.heldHere || bar.flight || bar.sendingHere { return "A message is on its way. Add photos once it has gone." }
-        return nil
+        if !writesOff(bar), bar.heldHere || bar.flight || bar.sendingHere { return "A message is on its way. Add photos once it has gone." }
+        return refusal(bar)
     }
+
+    private func writesOff(_ bar: MessageBarModel) -> Bool { bar.sender == nil || bar.uploader == nil }
+
+    /// Why no photo can be taken at all, message on its way or not.
+    private func refusal(_ bar: MessageBarModel) -> String? { writesOff(bar) ? WritesWords.controlOff : machineReason(bar) }
+
+    /// Why the conversation's machine takes no photo, or nil.
+    private func machineReason(_ bar: MessageBarModel) -> String? { bar.farMachine.flatMap { FarRules.uploadReason($0, in: bar.machines) } }
 
     // MARK: Adding and removing
 
     /// Adds files to a conversation (the one on screen unless a pick or drop that started elsewhere names its own: photos stay with the conversation
-    /// they were picked for).
+    /// they were picked for). Files that name theirs were picked before now, so a message on its way does not refuse them: they wait for the next one.
     @discardableResult public func add(_ files: [PickedFile], to conversation: String? = nil) -> Bool {
         guard let bar, let picked = conversation ?? bar.home, let c = bar.hold.home(of: [picked]), !files.isEmpty else { return false }
-        if let why = offReason { bar.notify(why, isError: true); return false }
+        if let why = conversation == nil ? offReason : refusal(bar) { bar.notify(why, isError: true); return false }
         let r = store.add(c, files)
         let sentence = [r.added > 0 ? "Added \(PhotoRules.photos(r.added))." : "", PhotoRules.refusal(r.refused)].filter { !$0.isEmpty }.joined(separator: " ")
         bar.notify(sentence + (c != bar.home && r.added > 0 ? " They wait in the conversation you picked them for." : ""), isError: !r.refused.isEmpty)
@@ -77,10 +86,14 @@ import UniformTypeIdentifiers
     }
 
     /// Reads the files a picker or a drop named (off the main thread, never more than the limits allow) and adds them.
-    public func add(urls: [URL]) {
+    public func add(urls: [URL]) { pick { urls } }
+
+    /// The conversation is the one on screen now, however long its files take to find and read.
+    private func pick(_ urls: @escaping @MainActor () async -> [URL]) {
+        if let why = offReason { bar?.notify(why, isError: true); return }
         let picked = bar?.home
         Task { [weak self] in
-            let files = await PhotoFiles.load(urls)
+            let files = await PhotoFiles.load(await urls())
             self?.add(files, to: picked)
         }
     }
@@ -107,13 +120,15 @@ import UniformTypeIdentifiers
     public func transform(_ message: OutgoingMessage, in bar: MessageBarModel) -> OutgoingMessage {
         var out = message
         out.photoCount = photos.count
+        out.photoNames = photos.map { KeptSends.PhotoName(name: $0.name, size: $0.size) }
         return out
     }
 
     public func carriesContent(in bar: MessageBarModel) -> Bool { !photos.isEmpty }
 
     public func blockReason(in bar: MessageBarModel) -> String? {
-        !photos.isEmpty && SendRules.isCommand(bar.typed) ? "A command goes on its own: remove the photos first." : nil
+        if photos.isEmpty { return nil }
+        return SendRules.isCommand(bar.typed) ? "A command goes on its own: remove the photos first." : machineReason(bar)
     }
 
     public func conversationChanged(to entry: LiveIndex.Entry?, in bar: MessageBarModel) {
@@ -123,14 +138,19 @@ import UniformTypeIdentifiers
         for id in bar.hold.family(of: bar.idsHere) where id != home && !store.list(id).isEmpty { store.move(from: id, to: home); moved = true }
         for id in entry.ids where id != entry.id {
             if let k = carried.removeValue(forKey: id) { carried[entry.id] = k + (carried[entry.id] ?? []); moved = true }
+            if let k = composedFrom.removeValue(forKey: id) { composedFrom[entry.id] = k }
         }
         if lastConversation != entry.id || moved { version += 1 }
         lastConversation = entry.id
         makeThumbnails(store.list(home))  // photos added while the bar was elsewhere, or by another bar
     }
 
+    public func messageHeld(_ message: OutgoingMessage, conversation: String, in bar: MessageBarModel) {
+        composedFrom[conversation] = store.list(bar.home(for: conversation)).map(\.key)
+    }
+
     public func sendStarted(conversation: String, in bar: MessageBarModel) {
-        carried[conversation] = store.list(bar.home(for: conversation)).map(\.key)
+        carried[conversation] = composedFrom.removeValue(forKey: conversation) ?? []
         version += 1
     }
 
@@ -139,8 +159,13 @@ import UniformTypeIdentifiers
         guard !keys.isEmpty else { return message }
         guard let uploader = bar.uploader else { throw BarSendStop("\(WritesWords.controlOff) Nothing was sent.") }
         var out = message
+        let home = bar.home(for: conversation)
+        // An earlier try of this message saved its photos on that machine: the same files go under the ids it saved them as, so the machine knows the message.
+        if let machine = message.machine, message.keptImages.count == keys.count {
+            for (key, id) in zip(keys, message.keptImages) where store.photo(key: key).map({ $0.id == nil || $0.savedOn != machine }) == true { store.setID(home, key: key, id, machine: machine) }
+        }
         do {
-            out.images = try await store.uploadAll(bar.home(for: conversation), keys: keys, machine: nil, using: uploader, step: { [weak bar] n, of in
+            out.images = try await store.uploadAll(home, keys: keys, machine: message.machine, using: uploader, step: { [weak bar] n, of in
                 bar?.flightNote = n == 0 ? nil : "Uploading \(of > 1 ? "photo \(n) of \(of)" : "the photo")\u{2026}"
             })
         } catch let e as PhotoUploadError {
@@ -151,6 +176,12 @@ import UniformTypeIdentifiers
         }
         bar.flightNote = nil
         return out
+    }
+
+    /// A photo added since the message started: the message's own are still in the store until `sendFinished`.
+    public func holdsMore(than sent: OutgoingMessage, conversation: String, in bar: MessageBarModel) -> Bool {
+        let own = Set(carried[conversation] ?? [])
+        return store.list(bar.home(for: conversation)).contains { !own.contains($0.key) }
     }
 
     public func sendFinished(_ outcome: SendOutcome, putBack: Bool, conversation: String, in bar: MessageBarModel) {
@@ -172,12 +203,12 @@ import UniformTypeIdentifiers
         let fileType = UTType.fileURL.identifier
         let usable = providers.filter { $0.hasItemConformingToTypeIdentifier(fileType) }
         guard !usable.isEmpty else { return false }
-        Task { [weak self] in
+        pick {
             var urls: [URL] = []
             for p in usable {
                 if let url = await PhotoFiles.url(from: p) { urls.append(url) }
             }
-            self?.add(urls: urls)
+            return urls
         }
         return true
     }

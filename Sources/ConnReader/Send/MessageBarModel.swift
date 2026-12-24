@@ -7,6 +7,10 @@
 // bar of the same conversation holds (slice D2b). So does the box: the bars on a conversation show the same words, pointer and photos, and a change in
 // one is in the others at once, so none has a copy to write over them or to send again (slice D2b-limits).
 // With writes off (slice Q1) the box stays editable and the draft is kept; the bar says so in one line and offers Turn on (`onTurnOn`).
+// A conversation of a linked machine (slice X2) takes the same box, window and results. The held message carries its machine, read once at the press,
+// so nothing that happens afterwards changes where it goes. It leaves with a send id (`KeptSends`, one list for the bars of a launch), a try that
+// got no answer puts the words back and offers Retry under the same id, and the far node types at most once for an id. Words that may be in the
+// far pane never come back beside something written since: they are shown apart (`Result.keptApart`), and Retry there sends them alone.
 import SwiftUI
 import Combine
 
@@ -27,6 +31,25 @@ public struct BarNotice: Equatable, Sendable {
         case uncertain(String, text: String)
         /// The reader typed it into the pane.
         case sent(SentRecord)
+        /// A message for another machine that may be in its pane, or may still be on an earlier try: the words say which, and while the box holds
+        /// that message Retry sends it again under the same id.
+        case unconfirmed(String, sendID: String)
+        /// A message for another machine that may be in its pane, or is there, and came back to a box written in since. Its text is shown apart,
+        /// as an uncertain send's is, so no later message carries it. `id` is its kept send, which Dismiss lets go; `retry` whether Retry is offered.
+        case keptApart(String, message: OutgoingMessage, id: String, retry: Bool)
+
+        /// Its words are shown here and nowhere else, until Dismiss or this bar's next send.
+        var holdsWords: Bool {
+            switch self {
+            case .uncertain, .keptApart: return true
+            default: return false
+            }
+        }
+        /// These words are what leaves with this id.
+        func goesAgain(with again: String?) -> Bool {
+            if case .keptApart(_, _, let id, _) = self { return id == again }
+            return false
+        }
     }
 
     /// Where the typed words and the pointer were when Send was pressed, to put them back or to clear them.
@@ -96,6 +119,7 @@ public struct BarNotice: Equatable, Sendable {
     public let hold: SendHold
     public let commandAsk: CommandAsk
     private var holding: Snapshot? { didSet { if holding == nil { results = results.filter { $0.value.what != .failed(Self.anotherHeld) } } } }
+    private static let undoneWords = "Undone: it was never sent. Your message is still in the box."
     private static let anotherHeld = "Another message is in its Undo window. Wait a moment."
     /// Why a second message of a conversation does not leave: a press here, and the answer sheet's Send.
     static let anotherOnItsWay = "Another message is on its way to this agent. Wait a moment."
@@ -122,6 +146,7 @@ public struct BarNotice: Equatable, Sendable {
         self.hold = hold ?? SendHold(clock: clock)
         commandAsk = CommandAsk(clock: clock)
         self.hold.add(self)
+        _ = self.hold.keptSends(in: self.drafts.storage)
         commandAsk.changed = { [weak self] in self?.tick += 1 }
         for e in extensions { e.attach(to: self) }
     }
@@ -135,7 +160,13 @@ public struct BarNotice: Equatable, Sendable {
     public func setConversation(_ e: LiveIndex.Entry?) {
         let old = conversation, new = e?.id
         if let e { hold.adopt([e.id] + e.ids) }
-        if old == new { entry = e; refresh(); return }
+        if old == new {
+            // The pane record of another machine's conversation is what says whether it takes a Send, so a change in it draws the bar again.
+            let changed = entry?.pane != e?.pane || entry?.paneLive != e?.paneLive || entry?.paneStatus != e?.paneStatus || entry?.machine != e?.machine
+            entry = e; refresh()
+            if changed { redraw() }
+            return
+        }
         // Every change was written when it happened. The words of the box being left are written once more so that they keep for seven days from now; every
         // bar on the conversation shows the same ones, so this writes over nothing.
         if let old, !closed, !text.isEmpty || target != nil { keep(Draft(text: text, sid: old, target: target), ids: idsHere) }
@@ -158,6 +189,7 @@ public struct BarNotice: Equatable, Sendable {
         refresh()
         for x in extensions { x.conversationChanged(to: e, in: self) }
         boxChanged()
+        offerLeftOver()
     }
 
     /// An extension's own state changed (the batch, the photos, the @ list): the bar draws again.
@@ -196,18 +228,21 @@ public struct BarNotice: Equatable, Sendable {
         return taken
     }
 
-    /// The linked machines the list names, for the one line another machine's conversation has in the bar's place (`ReaderModel` keeps it).
+    /// The linked machines the list names: what another machine's conversation can take, and its name (`ReaderModel` keeps it).
     public var machines: [MachineStatus] = [] { didSet { if machines != oldValue && farMachine != nil { redraw() } } }
-    /// The linked machine the conversation on screen lives on. Such a conversation is read only: the bar takes and sends nothing.
+    /// The linked machine the conversation on screen lives on; its messages are sent to that machine's node.
     public var farMachine: String? { entry?.machine }
 
     /// The agent's name, for "Message <name>".
     public var name: String { entry.map(SendNames.name(of:)) ?? "" }
+    /// The agent's name, with its machine for another machine's conversation: what the "To" line, the sending line and a command's question say.
+    public var toName: String { farMachine.map { "\(name) on \(FarRules.label(of: $0, in: machines))" } ?? name }
 
+    /// The gate and its state word are this Mac's Herdr, so another machine's conversation is not asked there: its own pane record says.
     public func refresh() {
-        let r: SendReadiness = entry.map { gate.readiness(for: $0) } ?? .refused("")
+        let r: SendReadiness = entry.map { $0.machine == nil ? gate.readiness(for: $0) : .ready(SendNames.name(of: $0)) } ?? .refused("")
         if r != readiness { readiness = r }
-        let state = entry.flatMap { gate.stateWord(for: $0) }
+        let state = entry.flatMap { $0.machine == nil ? gate.stateWord(for: $0) : $0.paneStatus }
         if state != paneState { paneState = state }
     }
 
@@ -299,7 +334,7 @@ public struct BarNotice: Equatable, Sendable {
     private var boxMessage: String { typed.isEmpty ? "" : SendRules.outgoing(pointer: target?.pointer ?? "", typed: text) }
     /// What Send would type and carry: the box's message after every extension had its say (a batch joined, photos counted).
     public var composed: OutgoingMessage {
-        var message = OutgoingMessage(text: boxMessage)
+        var message = OutgoingMessage(text: boxMessage, machine: farMachine)
         for e in extensions { message = e.transform(message, in: self) }
         return message
     }
@@ -310,10 +345,11 @@ public struct BarNotice: Equatable, Sendable {
 
     /// Why Send is off for now, in the page's words, or nil. The box itself is locked only while the window is open here.
     public var disabledReason: String? {
-        if entry == nil { return "Pick an agent to message." }
-        if let farMachine { return FarRules.barLine(farMachine, in: machines) }
+        guard let entry else { return "Pick an agent to message." }
         if sender == nil { return WritesWords.barOff }
-        if case .refused(let why) = readiness {
+        if let farMachine {
+            if let why = FarRules.sendReason(farMachine, in: machines) ?? FarRules.paneReason(entry, machine: farMachine, in: machines, askOpen: permissionOpen()) { return why }
+        } else if case .refused(let why) = readiness {
             // A blocked agent gets the bar's own words: at a prompt that can be answered on the card above, they point there instead of at Herdr.
             if why == SendNames.refusal(state: "blocked", name: name) { return SendNames.askBlockedReason(name, open: permissionOpen()) }
             return why
@@ -328,12 +364,12 @@ public struct BarNotice: Equatable, Sendable {
 
     /// Whether the box takes typing: not while there is nothing to send to, and not while its message is in the window. It takes typing with writes off too (slice Q1):
     /// the draft is kept per conversation, so nothing typed is lost, and Send comes back when writes are on.
-    public var boxEnabled: Bool { entry != nil && farMachine == nil && !heldHere }
+    public var boxEnabled: Bool { entry != nil && !heldHere }
 
     /// Sending is switched off in the reader (no sender), as opposed to a refusal for this conversation.
     public var writesOff: Bool { sender == nil }
     /// The Turn on button is drawn: writes are off and something can turn them on.
-    public var canTurnOn: Bool { writesOff && onTurnOn != nil && entry != nil && farMachine == nil }
+    public var canTurnOn: Bool { writesOff && onTurnOn != nil && entry != nil }
     public func turnOn() { onTurnOn?() }
 
     /// Turn on was pressed and the launch does not allow writes (`WritesWords.cannotTurnOn`): the bar says so, as it says a refusal.
@@ -351,15 +387,20 @@ public struct BarNotice: Equatable, Sendable {
     /// The page's line above the box when nothing else is said: `To <name> · working`. nil while a reason, a result, a held message or a command's question takes its place.
     public var toLine: String? {
         guard entry != nil, here == nil, disabledReason == nil else { return nil }
-        return BarLine.to(name: name, state: StateWords.line(paneState))
+        return BarLine.to(name: toName, state: StateWords.line(paneState))
     }
 
     /// The page's words for the two moments the dock line differs from `statusLine()`: in the Undo window ("Sending in 5 s · Undo takes it back") and while the request is on its
     /// way ("To <name> · working · sending…"). `statusLine()` keeps the words of the faded copy of a sent message (slice Q7, ROADMAP N174).
     public func dockSay() -> String? {
         guard let s = here else { return nil }
-        return s.flying ? BarLine.to(name: s.name, state: StateWords.line(paneState), sending: true) : BarLine.held(left: holdLeft)
+        return s.flying ? BarLine.to(name: s.name, state: StateWords.line(paneState), sending: true) : heldWords
     }
+
+    /// The line of the Undo window.
+    var heldWords: String { BarLine.held(left: holdLeft, otherPhotos: warnsOtherPhotos) }
+    /// The Undo line carries a warning, so it may take more than one line.
+    var warnsOtherPhotos: Bool { heldHere && (here?.meta.otherPhotos ?? false) }
 
     public var canSend: Bool {
         guard disabledReason == nil, !flight, holding == nil, here == nil else { return false }
@@ -369,7 +410,7 @@ public struct BarNotice: Equatable, Sendable {
     /// The question a command asks, when it is open for the words in the box.
     public var commandQuestion: String {
         guard let c = conversation, !commandAsk.open(sid: c, text: outgoing).isEmpty else { return "" }
-        return CommandAsk.words(name: name, text: outgoing)
+        return CommandAsk.words(name: toName, text: outgoing)
     }
     public var commandOpen: String { conversation.map { commandAsk.open(sid: $0, text: outgoing) } ?? "" }
 
@@ -383,16 +424,95 @@ public struct BarNotice: Equatable, Sendable {
     /// The words of a result that is not a sent message, for the conversation on screen.
     public var resultText: String? {
         switch result {
-        case .undone?: return "Undone: it was never sent. Your message is still in the box."
-        case .failed(let w)?: return w
+        case .undone?: return Self.undoneWords
+        case .failed(let w)?, .unconfirmed(let w, _)?: return w
         case .uncertain(let w, _)?: return w + " Your message is below: copy it before you try again."
+        case .keptApart(let w, _, _, _)?: return w + " Your message is below until your next Send."
         default: return nil
         }
     }
 
+    /// The words shown apart from the box: they may be in the pane.
     public var uncertainText: String? {
-        if case .uncertain(_, let t)? = result { return t }
-        return nil
+        switch result {
+        case .uncertain(_, let t)?: return t
+        case .keptApart(_, let message, _, _)?: return PendingCopy.words(of: message)
+        default: return nil
+        }
+    }
+
+    /// What Copy takes from them.
+    public var uncertainCopy: String? {
+        if case .keptApart(_, let message, _, _)? = result { return message.text }
+        return uncertainText
+    }
+
+    // MARK: Retry
+
+    private var keptSends: KeptSends { hold.keptSends(in: drafts.storage) }
+
+    /// The message Retry would send again: the result on screen is an unconfirmed send and the conversation still has the session id it left for.
+    /// Words back in the box must still be exactly what it composes: anything else hides Retry, and a Send of the same words still carries the id.
+    /// Words kept apart go as they were, while the ids of their saved photos are known.
+    var retryOffer: KeptSends.Entry? {
+        let id: String, apart: Bool
+        switch result {
+        case .unconfirmed(_, let i)?: (id, apart) = (i, false)
+        case .keptApart(_, _, let i, true)?: (id, apart) = (i, true)
+        default: return nil
+        }
+        guard sender is FarReaderSending, let entry, let machine = farMachine, here == nil, holding == nil, !flight, !dictating,
+              let kept = keptSends.entry(id), kept.finished != true, kept.session == entry.id, kept.machine == machine else { return nil }
+        if apart { return keptSends.images(id) == nil ? nil : kept }
+        let message = composed
+        return message.text == kept.text && message.photoNames == kept.photos ? kept : nil
+    }
+    public var canRetry: Bool { retryOffer != nil }
+
+    /// Retry: the same message with the same send id, sent at once (no second Undo window: it was already sent once, by the person).
+    public func retry() {
+        onUse?()
+        refresh()
+        if takenByExtension() { return }
+        guard let kept = retryOffer, let c = conversation else { return }
+        if case .keptApart? = result { sendKept(kept, conversation: c) }
+        else if holdMessage(composed, retry: kept.sendID, conversation: c, seconds: holdSeconds) { hold.release(in: idsHere) }
+    }
+
+    /// Retry of words kept apart: the kept message goes again as it was. The box holds something else by now, so nothing of it is read or cleared.
+    private func sendKept(_ kept: KeptSends.Entry, conversation c: String) {
+        guard let entry, let images = keptSends.images(kept.sendID) else { return }
+        var message = OutgoingMessage(text: kept.text, images: images, machine: kept.machine)
+        message.photoNames = kept.photos
+        var held = HeldMessage(sid: entry.id, message: message, at: clock.now(), retry: kept.sendID)
+        held.apart = true
+        if begin(held, Snapshot(conversation: c, typed: "", target: nil, name: toName), seconds: holdSeconds) { hold.release(in: idsHere) }
+    }
+
+    /// A message an earlier launch left for this conversation. Words no box ever had back (the app closed before the answer did, or before the
+    /// message left) come back now, as a failed send's do; Retry is offered while the box holds a message that may have been sent.
+    private func offerLeftOver() {
+        guard let entry, let machine = entry.machine, let c = conversation, results[c] == nil, here == nil,
+              let kept = keptSends.leftOver(sessions: [entry.id] + entry.ids, machine: machine) else { return }
+        let photos = !kept.photos.isEmpty
+        let message = OutgoingMessage(text: kept.text, photoCount: kept.photos.count, machine: machine)
+        // Words that may be in the pane are shown apart, as in the launch that sent them: those of a finished id, and those no box has had back
+        // while this one holds something else. They stay kept until Dismiss.
+        if kept.finished == true || (kept.unreturned == true && kept.unanswered && composed.text != kept.text && holdsMore(than: message, in: c)) {
+            keptSends.offered(kept.sendID)
+            let words = photos ? FarSendRules.leftOverPhotos : kept.finished == true ? FarSendRules.lookFirst : FarSendRules.leftOver
+            say(.keptApart(words, message: message, id: kept.sendID, retry: !photos && kept.finished != true), for: c)
+            return
+        }
+        if kept.unreturned == true {
+            if composed.text != kept.text { putBack(Snapshot(conversation: c, typed: kept.text, target: nil, name: toName)) }
+            keptSends.returned(kept.sendID)
+        } else if composed.text != kept.text {
+            return
+        }
+        if !kept.unanswered { say(.failed(photos ? FarSendRules.neverLeftPhotos : FarSendRules.neverLeft), for: c); return }
+        if kept.text.isEmpty { keptSends.offered(kept.sendID) }
+        say(photos ? .failed(FarSendRules.leftOverPhotos) : .unconfirmed(FarSendRules.leftOver, sendID: kept.sendID), for: c)
     }
 
     // MARK: Actions
@@ -403,15 +523,13 @@ public struct BarNotice: Equatable, Sendable {
         notice = nil
         guard let c = conversation else { return }
         switch result {
-        case .undone?, .failed?, .sent?: results[c] = nil
+        case .undone?, .failed?, .sent?, .unconfirmed?: results[c] = nil
         default: break
         }
     }
 
     /// A key in the box, before the text view's own handling: true when the bar took it (Enter sends, Escape takes back or closes).
     public func handle(_ key: BarKey) -> Bool {
-        // Another machine's conversation is read only: no key sends or adds to a batch, the extensions' keys included.
-        if farMachine != nil { return false }
         // While the message is in its window, Enter (with Cmd or Ctrl too) sends it now, ahead of what an extension does with the key (the page's).
         if heldHere && (key == .enter || key == .addEnter) { sendNow(); return true }
         for hook in keyHooks where hook(key) { return true }
@@ -432,20 +550,33 @@ public struct BarNotice: Equatable, Sendable {
         onUse?()
         refresh()
         if takenByExtension() { return }
-        guard let entry, canSend, let c = conversation else { return }
+        guard entry != nil, canSend, let c = conversation else { return }
         let message = composed
         if let p = SendRules.problem(message.text, hasImages: message.hasImages) { fail(p.plain, conversation: c); return }
         if SendRules.isCommand(message.text) && message.hasImages { fail(SendRefusal.words(code: "command_with_photos", message: ""), conversation: c); return }
         if commandAsk.press(sid: c, text: message.text) == .ask { tick += 1; return }
-        results[c] = nil
-        let snap = Snapshot(conversation: c, typed: text, target: target, name: name)
-        let held = HeldMessage(sid: entry.id, message: message, at: clock.now())
-        guard hold.begin(held, ids: hold.family(of: idsHere), owner: self, name: snap.name, typed: snap.typed, target: snap.target, seconds: holdSeconds,
+        _ = holdMessage(message, retry: nil, conversation: c, seconds: holdSeconds)
+    }
+
+    /// Holds what the box composes for its window, or says why it cannot be held. `retry` is the send id it carries again.
+    private func holdMessage(_ message: OutgoingMessage, retry: String?, conversation c: String, seconds: Double) -> Bool {
+        guard let entry else { return false }
+        var held = HeldMessage(sid: entry.id, message: message, at: clock.now(), retry: retry)
+        if let machine = message.machine, retry == nil, keptSends.find(session: entry.id, machine: machine, text: message.text, photos: message.photoNames) == nil {
+            held.otherPhotos = keptSends.otherPhotos(session: entry.id, machine: machine, text: message.text, photos: message.photoNames)
+        }
+        return begin(held, Snapshot(conversation: c, typed: text, target: target, name: toName), seconds: seconds)
+    }
+
+    private func begin(_ held: HeldMessage, _ snap: Snapshot, seconds: Double) -> Bool {
+        if case .keptApart? = results[snap.conversation]?.what {} else { results[snap.conversation] = nil }
+        guard hold.begin(held, ids: hold.family(of: idsHere), owner: self, name: snap.name, typed: snap.typed, target: snap.target, seconds: seconds,
                          job: { [weak self] in self?.start(snap, held) }) else {
-            fail(Self.anotherOnItsWay, conversation: c); return
+            fail(Self.anotherOnItsWay, conversation: snap.conversation); return false
         }
         holding = snap
-        for e in extensions { e.messageHeld(message, conversation: c, in: self) }
+        if !held.apart { for e in extensions { e.messageHeld(held.message, conversation: snap.conversation, in: self) } }
+        return true
     }
 
     /// Takes a message back inside its window: it was never sent. The one on screen, whichever bar it was typed in; else this bar's own.
@@ -467,7 +598,12 @@ public struct BarNotice: Equatable, Sendable {
     /// Keep: closes the question a command asked, and sends nothing.
     public func keepCommand() { if commandAsk.close() { tick += 1 } }
 
-    public func dismissResult() { if let c = conversation { results[c] = nil } }
+    public func dismissResult() {
+        guard let c = conversation else { return }
+        // Dismissed words are let go: a later launch does not offer them again.
+        if case .keptApart(_, _, let id, _)? = result { keptSends.returned(id) }
+        results[c] = nil
+    }
 
     /// Escape: takes back a held message, else closes a question, else drops the pointer.
     public func escape() {
@@ -503,15 +639,16 @@ public struct BarNotice: Equatable, Sendable {
     }
 
     /// Asks the extensions to take pictures from the pasteboard (the text view calls this when the box has no words to paste).
-    public func paste(images: [PickedFile]) -> Bool { farMachine == nil && !images.isEmpty && extensions.contains { $0.paste(images: images, in: self) } }
+    public func paste(images: [PickedFile]) -> Bool { !images.isEmpty && extensions.contains { $0.paste(images: images, in: self) } }
 
     /// Items dropped on the bar.
-    public func drop(_ providers: [NSItemProvider]) -> Bool { farMachine == nil && extensions.contains { $0.drop(providers, in: self) } }
+    public func drop(_ providers: [NSItemProvider]) -> Bool { extensions.contains { $0.drop(providers, in: self) } }
 
     /// Says something passing on the bar's line: `isError` words are shown in red and stay longer.
     public func notify(_ words: String, isError: Bool = false) {
         guard !words.isEmpty else { return }
-        putOutcomeAway()
+        // A notice covers Retry's line for a moment; only a change of the box puts that line away.
+        if case .unconfirmed? = result {} else { putOutcomeAway() }
         noticeCounter += 1
         let mine = noticeCounter
         notice = BarNotice(words: words, isError: isError)
@@ -520,7 +657,7 @@ public struct BarNotice: Equatable, Sendable {
     private var noticeCounter = 0
 
     /// A Reply or an "Ask about this" puts a pointer on the bar and keeps what is typed. False while a message is in its window, and for
-    /// another machine's conversation, where nothing is sent.
+    /// another machine's conversation, whose turns have no Reply yet (slice X2, part C).
     @discardableResult public func point(_ t: DraftTarget) -> Bool {
         if farMachine != nil { return false }
         if isHeld {
@@ -566,7 +703,7 @@ public struct BarNotice: Equatable, Sendable {
 
     /// A refusal before anything left. Words that may have gone keep their line, and the refusal is said beside it.
     private func fail(_ words: String, conversation c: String) {
-        if case .uncertain? = results[c]?.what { notify(words, isError: true); return }
+        if results[c]?.what.holdsWords == true { notify(words, isError: true); return }
         if c == conversation { notice = nil }
         say(.failed(words), for: c)
     }
@@ -577,38 +714,76 @@ public struct BarNotice: Equatable, Sendable {
         holding = nil
         // Writes turned off inside the window win: nothing leaves, the box and the pointer are left as they were, and the line says so.
         guard let sender else {
-            let off = Result.failed(WritesWords.heldAndOff)
-            if snap.conversation == conversation { notice = nil }
-            say(off, for: snap.conversation)
-            hold.finish(by: self, off)
+            fail(WritesWords.heldAndOff, conversation: snap.conversation)
+            hold.finish(by: self, .failed(WritesWords.heldAndOff))
             return
         }
-        clear(snap)
+        // What the message names is made ready after this (photos are uploaded), and an upload for another machine can take minutes.
+        var message = held.message
+        // For another machine: the id an earlier try of this message left with and the photo ids it saved there. The words are kept under the id
+        // before they leave the box.
+        var kept: KeptSends.Entry?, sendID = ""
+        if let machine = message.machine {
+            kept = held.retry.flatMap { keptSends.entry($0) } ?? keptSends.find(session: held.sid, machine: machine, text: message.text, photos: message.photoNames)
+            sendID = held.retry ?? kept?.sendID ?? FarSend.newID()
+            message.keptImages = kept.flatMap { keptSends.images($0.sendID) } ?? []
+            keptSends.leaving(sendID, session: held.sid, machine: machine, text: message.text, photos: message.photoNames, retry: held.retry != nil)
+        }
+        if !held.apart { clear(snap) }
         flight = true; flying = snap
         results[snap.conversation] = nil; notice = nil; flightNote = nil
         // The time the message leaves, as the page takes it: the log stamps it when the pane receives it, and the copy is matched from here.
         let leftAt = clock.now()
-        for e in extensions { e.sendStarted(conversation: snap.conversation, in: self) }
+        if !held.apart { for e in extensions { e.sendStarted(conversation: snap.conversation, in: self) } }
         hold.departed(by: self)
-        Task { [weak self] in
+        Task { [weak self, message, kept, sendID] in
             guard let self else { return }
             // What the message names is made ready first (photos are uploaded); one that cannot be stops the send before anything is typed anywhere.
-            var message = held.message
+            var message = message
             // The conversation's id may move on during an upload (a `/clear`): each extension is told the id as it is when its turn comes.
             do { for e in self.extensions { message = try await e.prepare(message, conversation: self.flying?.conversation ?? snap.conversation, in: self) } }
             catch {
-                self.finish(.notSent((error as? BarSendStop)?.words ?? "Not sent: the message could not be made ready."), snap, held, at: leftAt)
+                self.stopUnsent((error as? BarSendStop)?.words ?? "Not sent: the message could not be made ready.", sendID: sendID, kept: kept, snap, held, at: leftAt)
                 return
             }
-            let outcome = await sender.send(session: held.sid, text: message.text, images: message.images)
-            self.finish(outcome, snap, held, at: leftAt)
+            // Writes turned off while photos uploaded (minutes, for another machine) win: nothing has been typed yet. A message with no photos had
+            // nothing to wait for, and is a request already on its way, which the switch does not touch.
+            if self.sender == nil && !message.images.isEmpty { self.stopUnsent(WritesWords.heldAndOff, sendID: sendID, kept: kept, snap, held, at: leftAt); return }
+            guard let machine = message.machine else {
+                let outcome = await sender.send(session: held.sid, text: message.text, images: message.images)
+                self.finish(outcome, snap, held, at: leftAt)
+                return
+            }
+            guard let far = sender as? FarReaderSending else {
+                self.finish(FarVerdict(.back(words: "Not sent: this reader cannot send to another machine.", retry: false), .kept), sendID: sendID, snap, held, at: leftAt)
+                return
+            }
+            let verdict = await self.keptSends.deliver(FarSend(session: held.sid, machine: machine, sendID: sendID, text: message.text, images: message.images),
+                                                       photos: message.photoNames, retry: held.retry != nil, machine: self.label(of: machine), using: far)
+            self.finish(verdict, sendID: sendID, snap, held, at: leftAt)
         }
     }
 
-    private func finish(_ outcome: SendOutcome, _ captured: Snapshot, _ held: HeldMessage, at: Double) {
+    private func label(of machine: String) -> String { FarRules.label(of: machine, in: machines) }
+
+    /// The message could not leave: nothing was asked of the pane, though an earlier try of the same message may still be in it.
+    private func stopUnsent(_ why: String, sendID: String, kept: KeptSends.Entry?, _ snap: Snapshot, _ held: HeldMessage, at: Double) {
+        guard let machine = held.message.machine else { finish(.notSent(why), snap, held, at: at); return }
+        let verdict = FarSendRules.verdict(.notSent(why), machine: label(of: machine), retry: held.retry != nil, unanswered: kept?.unanswered ?? false, now: clock.now())
+        finish(verdict, sendID: sendID, snap, held, at: at)
+    }
+
+    /// The request is over, or was never made: the bar is free for the next one.
+    private func landed(_ captured: Snapshot) -> Snapshot {
         let snap = flying ?? captured
         flight = false; flying = nil; flightNote = nil
         if snap.conversation == conversation { notice = nil }
+        return snap
+    }
+
+    /// A message for this Mac.
+    private func finish(_ outcome: SendOutcome, _ captured: Snapshot, _ held: HeldMessage, at: Double) {
+        let snap = landed(captured)
         var restored = false
         let said: Result
         switch outcome {
@@ -617,16 +792,49 @@ public struct BarNotice: Equatable, Sendable {
                 putBack(snap); restored = true
                 said = .failed(SendRefusal.notTaken(info.label))
             } else {
-                let record = SentRecord(at: at, label: info.label, agent: info.agent, delivered: info.delivery?.rawValue)
-                hold.keepCopy(in: snap.conversation, text: info.text ?? held.message.text, pointed: snap.target != nil, record: record)
-                said = .sent(record)
+                said = .sent(keepSent(info, snap, held, at: at))
             }
         case .refused(_, let message): putBack(snap); restored = true; said = .failed(message)
         case .notSent(let message): putBack(snap); restored = true; said = .failed(message)
         case .mayHaveRun(let message): said = .uncertain(message, text: held.message.text)
         }
+        tellEnd(outcome, putBack: restored, said, snap)
+    }
+
+    /// A message for another machine: every answer that is not a success puts the words back.
+    private func finish(_ verdict: FarVerdict, sendID: String, _ captured: Snapshot, _ held: HeldMessage, at: Double) {
+        let snap = landed(captured)
+        switch verdict.bar {
+        case .sent(let info, let note):
+            tellEnd(.sent(info), putBack: false, .sent(keepSent(info, snap, held, at: at, note: note)), snap)
+        case .back(let words, let retry):
+            // The extensions read one thing from the code: a photo the machine no longer has is uploaded again.
+            let code = verdict.photosGone ? "image_gone" : ""
+            // Words that may be in the far pane, or are there, do not go back beside what was written since: the next message would carry them and
+            // they would be typed a second time. Kept words that were tried again were never in the box.
+            if held.apart || (verdict.mayBeThere && holdsMore(than: held.message, in: snap.conversation)) {
+                // The words stay kept (`unreturned`): a later launch offers them again, until Dismiss.
+                let why = FarSendRules.apartFromBox(words)
+                tellEnd(.refused(code: code, message: why), putBack: false, .keptApart(why, message: held.message, id: sendID, retry: retry), snap)
+                return
+            }
+            putBack(snap)
+            keptSends.returned(sendID)
+            tellEnd(.refused(code: code, message: words), putBack: true, retry ? .unconfirmed(words, sendID: sendID) : .failed(words), snap)
+        }
+    }
+
+    /// The record of a message the reader typed, and its faded copy. With a `note` (a Retry found the first try had landed) there is no copy: it
+    /// would be matched by a time after that try.
+    private func keepSent(_ info: SentInfo, _ snap: Snapshot, _ held: HeldMessage, at: Double, note: String? = nil) -> SentRecord {
+        let record = SentRecord(at: at, label: info.label, agent: info.agent, delivered: info.delivery?.rawValue, note: note)
+        if note == nil { hold.keepCopy(in: snap.conversation, text: info.text ?? held.message.text, pointed: snap.target != nil, record: record) }
+        return record
+    }
+
+    private func tellEnd(_ outcome: SendOutcome, putBack: Bool, _ said: Result, _ snap: Snapshot) {
         say(said, for: snap.conversation)
-        for e in extensions { e.sendFinished(outcome, putBack: restored, conversation: snap.conversation, in: self) }
+        for e in extensions { e.sendFinished(outcome, putBack: putBack, conversation: snap.conversation, in: self) }
         // The other bars hear last, once what the extensions took is back where they read it.
         hold.finish(by: self, said)
     }
@@ -635,6 +843,16 @@ public struct BarNotice: Equatable, Sendable {
     private func clear(_ snap: Snapshot) {
         if onScreen(snap.conversation) { load(nil) }
         share(Draft(text: "", sid: snap.conversation), ids: [snap.conversation] + sendIds)
+    }
+
+    /// The conversation holds something that was not part of `sent`: words, a pointer, words dictation is writing, a comment or a photo. Words
+    /// brought back beside it would leave with it.
+    private func holdsMore(than sent: OutgoingMessage, in conversation: String) -> Bool {
+        let ids = [conversation] + sendIds
+        let now = onScreen(conversation) ? Draft(text: text, sid: conversation, target: target) : box(of: ids)
+        if let now, !SendRules.normalised(now.text).isEmpty || now.target != nil { return true }
+        if hold.dictation.locked(ids) { return true }
+        return extensions.contains { $0.holdsMore(than: sent, conversation: conversation, in: self) }
     }
 
     /// What did not go comes back to the conversation's box. A box that holds words or a pointer by now is left as it is when an extension takes the sent
@@ -664,7 +882,10 @@ public struct BarNotice: Equatable, Sendable {
             if let s = here, s.from != me { commandAsk.close() }
         case .departed(let s):
             if s.from != me {
-                for id in s.ids { if case .uncertain? = results[id]?.what { continue }; results[id] = nil }
+                for id in s.ids {
+                    if let what = results[id]?.what, what.holdsWords, !what.goesAgain(with: s.meta.retry) { continue }
+                    results[id] = nil
+                }
                 if shows(s) { boxChanged() }
             }
         case .undone(let s, let said):
@@ -672,7 +893,11 @@ public struct BarNotice: Equatable, Sendable {
             if s.from == me, let mine = holding { c = mine.conversation; holding = nil }
             if let c {
                 if c == conversation { notice = nil }
-                show(said, for: c)
+                switch said {
+                case .failed(let why) where c == conversation: fail(why, conversation: c)
+                case .undone where c == conversation && result?.holdsWords == true: notify(Self.undoneWords)
+                default: show(said, for: c)
+                }
             }
         case .ended(let s, let outcome):
             if s.from != me, shows(s), let c = conversation {
@@ -688,7 +913,7 @@ public struct BarNotice: Equatable, Sendable {
     /// What became of a send, as the hold tells it. It never replaces words of an earlier message of that conversation that may have gone: their line
     /// holds the only copy here, until Dismiss or this bar's next send.
     private func show(_ outcome: Result, for c: String) {
-        if case .uncertain? = results[c]?.what { return }
+        if results[c]?.what.holdsWords == true { return }
         say(outcome, for: c)
     }
 

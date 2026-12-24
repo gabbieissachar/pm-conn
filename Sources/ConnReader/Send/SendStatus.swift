@@ -11,8 +11,10 @@ public struct SentRecord: Equatable, Sendable {
     public var agent: String?
     /// The reader's finding in the log: `delivered`, `queued`, `answered_dialog`, or nil when it could not read it.
     public var delivered: String?
-    public init(at: Double, label: String, agent: String? = nil, delivered: String? = nil) {
-        self.at = at; self.label = label; self.agent = agent; self.delivered = delivered
+    /// Said instead of "Sent to …": a Retry that found the first try had reached the pane.
+    public var note: String?
+    public init(at: Double, label: String, agent: String? = nil, delivered: String? = nil, note: String? = nil) {
+        self.at = at; self.label = label; self.agent = agent; self.delivered = delivered; self.note = note
     }
 }
 

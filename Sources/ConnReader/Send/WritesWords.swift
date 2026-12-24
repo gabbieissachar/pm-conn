@@ -48,5 +48,7 @@ public enum BarLine {
     }
 
     /// While the message is in its Undo window, the dock says (`renderDock`): `Sending in 5 s · Undo takes it back`.
-    public static func held(left: Int) -> String { "Sending in \(left) s \u{00B7} Undo takes it back" }
+    public static func held(left: Int, otherPhotos: Bool = false) -> String {
+        "Sending in \(left) s \u{00B7} \(otherPhotos ? "these words may already be there with other photos \u{00B7} " : "")Undo takes it back"
+    }
 }

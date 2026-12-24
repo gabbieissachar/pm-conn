@@ -933,7 +933,7 @@ final class AppModel: ObservableObject {
         if let seen = readerTargetSeen, seen.pane == a.id, seen.session != now { pinReader() }
     }
 
-    /// Whether the Reader column shows this conversation on the lite page. The embedded page lists this Mac's conversations only, and the native reader shows another machine's read only (README
+    /// Whether the Reader column shows this conversation on the lite page. The embedded page lists this Mac's conversations only, and a far agent opens on the web page also with the native reader on (README
     /// "Other machines' conversations").
     private func needsFarView(_ session: String) -> Bool { farSessions.conversation(session) != nil && (nativeReaderOn || !web.livePage) }
 

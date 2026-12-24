@@ -49,7 +49,7 @@ private final class Noted: @unchecked Sendable { var unanswered: Bool? }
 
     @Test func aFreshSendThatFindsItLandedPutsTheWordsBack() {
         let words = "Already sent at 14:02: nothing was typed. Press Send again to send it once more."
-        #expect(verdict(.answered(Self.info, already: true, at: FakeFarNode.typedAt)) == FarVerdict(.back(words: words, retry: false), .settled))
+        #expect(verdict(.answered(Self.info, already: true, at: FakeFarNode.typedAt)) == FarVerdict(.back(words: words, retry: false), .settled, mayBeThere: true))
         #expect(verdict(.answered(Self.info, already: true, at: nil)).bar == .back(words: "Already sent: nothing was typed. Press Send again to send it once more.", retry: false))
     }
 
@@ -61,7 +61,7 @@ private final class Noted: @unchecked Sendable { var unanswered: Bool? }
 
     @Test func aMessageTheFarLogNeverTookComesBack() {
         let info = SentInfo(label: "alpha", delivery: .notDelivered)
-        let want = FarVerdict(.back(words: "alpha did not take that message. It is back in your box: check the pane before you send it again.", retry: false), .settled)
+        let want = FarVerdict(.back(words: "alpha did not take that message. It is back in your box: check the pane before you send it again.", retry: false), .settled, mayBeThere: true)
         #expect(verdict(.answered(info, already: false, at: nil)) == want)
         #expect(verdict(.answered(info, already: false, at: nil), retry: true, unanswered: true) == want)
     }
@@ -69,9 +69,9 @@ private final class Noted: @unchecked Sendable { var unanswered: Bool? }
     @Test func theLedgersTwoRefusalsEndTheIdWithNoRetry() {
         let ledger = "A message with this id was being typed at 14:02 UTC and it is not known whether it reached the pane, so nothing was typed again."
         for unanswered in [false, true] {
-            #expect(verdict(refused(409, "maybe_sent", ledger), retry: unanswered, unanswered: unanswered) == FarVerdict(.back(words: ledger, retry: false), .settled))
+            #expect(verdict(refused(409, "maybe_sent", ledger), retry: unanswered, unanswered: unanswered) == FarVerdict(.back(words: ledger, retry: false), .settled, mayBeThere: true))
             #expect(verdict(refused(409, "send_id_reused", "That send id was used for another message."), unanswered: unanswered)
-                    == FarVerdict(.back(words: "Not confirmed: the first try may have been sent. Look at the pane before you send it again.", retry: false), .settled))
+                    == FarVerdict(.back(words: "Not confirmed: the first try may have been sent. Look at the pane before you send it again.", retry: false), .settled, mayBeThere: true))
         }
         #expect(verdict(refused(409, "maybe_sent", "")).bar == .back(words: FarSendRules.maybeSent, retry: false))
     }
@@ -89,7 +89,9 @@ private final class Noted: @unchecked Sendable { var unanswered: Bool? }
         let down = "sigma-1 is not reachable, so nothing was sent. Nothing is queued for a machine that is down."
         #expect(verdict(refused(503, "peer_down", down)) == FarVerdict(.back(words: down, retry: false), .kept))
         #expect(verdict(refused(409, "agent_blocked", "The agent is waiting.")) == FarVerdict(.back(words: "The agent is waiting.", retry: false), .kept))
-        #expect(verdict(refused(500, "internal", "")) == FarVerdict(.back(words: "The reader said no (internal). Look at the pane before you send it again.", retry: false), .kept))
+        // The far ledger files these two as maybe: the words may be in the pane.
+        #expect(verdict(refused(500, "internal", "")) == FarVerdict(.back(words: "The reader said no (internal). Look at the pane before you send it again.", retry: false), .kept, mayBeThere: true))
+        #expect(verdict(refused(502, "herdr_failed", "Herdr did not answer in time.")) == FarVerdict(.back(words: "Herdr did not answer in time.", retry: false), .kept, mayBeThere: true))
         #expect(verdict(.notSent("Not sent: the reader could not be reached.")) == FarVerdict(.back(words: "Not sent: the reader could not be reached.", retry: false), .kept))
     }
 
@@ -199,7 +201,7 @@ private final class Noted: @unchecked Sendable { var unanswered: Bool? }
         _ = await deliver(kept, message("again"), to: sender(server))
         let found = try #require(kept.find(session: Self.sid, machine: "sigma", text: "again", photos: []))
         let second = await deliver(kept, message("again", id: found.sendID), to: sender(server))
-        #expect(second == FarVerdict(.back(words: "Already sent at 14:02: nothing was typed. Press Send again to send it once more.", retry: false), .settled))
+        #expect(second == FarVerdict(.back(words: "Already sent at 14:02: nothing was typed. Press Send again to send it once more.", retry: false), .settled, mayBeThere: true))
         #expect(server.farTyped.count == 1 && kept.find(session: Self.sid, machine: "sigma", text: "again", photos: []) == nil)
         _ = await deliver(kept, message("again"), to: sender(server))
         #expect(server.farTyped.count == 2, "only the next Send, with a new id, types it again")
@@ -281,7 +283,7 @@ private final class Noted: @unchecked Sendable { var unanswered: Bool? }
         let kept = KeptSends(storage: MemoryDraftStorage())
         let m = message("slow")
         let first = await deliver(kept, m, to: sender(server))
-        #expect(first == FarVerdict(.back(words: "Herdr did not answer in time; check the pane before sending again.", retry: false), .kept))
+        #expect(first == FarVerdict(.back(words: "Herdr did not answer in time; check the pane before sending again.", retry: false), .kept, mayBeThere: true))
         let second = await deliver(kept, m, to: sender(server))
         guard case .back(let words, let retry) = second.bar else { Issue.record("\(second)"); return }
         #expect(words.hasPrefix("A message with this id was being typed") && !retry && second.fate == .settled)
@@ -414,7 +416,7 @@ private final class Noted: @unchecked Sendable { var unanswered: Bool? }
         _ = await deliver(kept, m, to: far)
         now += 8 * 86_400
         let out = await deliver(kept, m, retry: true, to: far)
-        #expect(out == FarVerdict(.back(words: FarSendRules.lookFirst, retry: false), .settled))
+        #expect(out == FarVerdict(.back(words: FarSendRules.lookFirst, retry: false), .settled, mayBeThere: true))
         let tries = await far.farCalls.count
         #expect(tries == 1 && kept.entry(m.sendID) == nil, "the far ledger may have forgotten the id too")
     }

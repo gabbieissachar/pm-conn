@@ -255,7 +255,7 @@ enum FarSessionsCheck {
                model.agent(forSession: builderOld)?.id == far2 && model.watchColumnLabel(builderOld) == farAgent2.name,
                "agent=\(model.agent(forSession: builderOld)?.id.description ?? "-") label=\(model.watchColumnLabel(builderOld))")
 
-        // 7. The native reader on: it shows another machine's conversation read only, so those stay on the web page, which can send. A column made before the list was read changes over.
+        // 7. The native reader on: another machine's conversations stay on the web page (ROADMAP N242). A column made before the list was read changes over.
         model.watchOn = false; await wait(0.6)
         model.nativeReaderOn = true
         model.select(near); await wait(1.0)

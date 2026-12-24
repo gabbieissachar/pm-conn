@@ -13,12 +13,13 @@ extension MessageBarModel {
     /// request on its way. Nil when there is nothing to say: the bar then draws `toLine`, the page's idle "To <name> · state".
     public func dockStatus(now: Double? = nil) -> DockStatus? {
         let t = now ?? clock.now()
-        if heldHere { return DockStatus(words: BarLine.held(left: holdLeft)) }
+        if heldHere { return DockStatus(words: heldWords) }
         let question = commandQuestion
         if !question.isEmpty { return DockStatus(words: question) }
         if let n = notice { return DockStatus(words: n.words, bad: n.isError) }
         if let outcome = outcomeStatus(now: t) { return outcome }
-        if let why = visibleReason { return DockStatus(words: why, bad: entry?.pane != nil && sender != nil && !isHeld) }
+        // Red when there is a pane it is about. Another machine's list keeps the label of a pane that closed, which is no fault.
+        if let why = visibleReason { return DockStatus(words: why, bad: entry?.pane != nil && (farMachine == nil || entry?.paneLive == true) && sender != nil && !isHeld) }
         if let s = here, s.flying {
             guard let note = s.note, !note.isEmpty else { return dockSay().map { DockStatus(words: $0) } }
             let doing = String(note.prefix(1)).lowercased() + String(note.dropFirst())
@@ -32,12 +33,13 @@ extension MessageBarModel {
         switch result {
         case .sent(let rec):
             guard now - resultAt < Self.sentSeconds else { return nil }
+            if let note = rec.note { return DockStatus(words: note) }
             let answer = rec.delivered == "answered_dialog" ? ", as the answer to its question" : ""
             return DockStatus(words: "Sent to \(rec.label) at \(BarPointer.time(rec.at))\(answer).")
         case .undone:
             guard now - resultAt < Self.undoneSeconds else { return nil }
             return resultText.map { DockStatus(words: $0) }
-        case .failed, .uncertain:
+        case .failed, .uncertain, .unconfirmed, .keptApart:
             return resultText.map { DockStatus(words: $0, bad: true) }
         }
     }

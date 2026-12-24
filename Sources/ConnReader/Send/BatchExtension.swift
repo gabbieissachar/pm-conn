@@ -272,6 +272,11 @@ import Combine
         return true
     }
 
+    /// A comment in the list went with no part of the message: what it took left the list when it started. A command goes alone and joins no batch.
+    public func holdsMore(than sent: OutgoingMessage, conversation: String, in bar: MessageBarModel) -> Bool {
+        !SendRules.isCommand(sent.text) && !(store?.items(bar.home(for: conversation)) ?? []).isEmpty
+    }
+
     public func sendFinished(_ outcome: SendOutcome, putBack: Bool, conversation: String, in bar: MessageBarModel) {
         let home = bar.home(for: conversation)
         if let place = sentPlace.removeValue(forKey: conversation), putBack { editing[home] = place }

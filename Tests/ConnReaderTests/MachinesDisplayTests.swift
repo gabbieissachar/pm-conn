@@ -132,8 +132,11 @@ import AppKit
         #expect(FarRules.unknownWords(FX.farUpMachine, in: m, timeZone: Self.utc) == nil)
         #expect(["working", "blocked", "done", "idle", "other"].map { FarRules.stateWord($0) } == ["Working", "Waiting for you", "Done", "Idle", "Unknown"])
         #expect(FarRules.stateWord(nil) == nil && FarRules.stateWord("") == nil)
-        #expect(FarRules.barLine(FX.farUpMachine, in: m, timeZone: Self.utc) == "Read only: this conversation is on lab-1. Send from the web reader page.")
-        #expect(FarRules.barLine(FX.farDownMachine, in: m, timeZone: Self.utc) == "Read only: lab-2 is not reachable since 14:10. Nothing is queued for it.")
+        #expect(FarRules.sendReason(FX.farUpMachine, in: m, timeZone: Self.utc) == nil && FarRules.uploadReason(FX.farUpMachine, in: m) == nil)
+        #expect(FarRules.sendReason(FX.farDownMachine, in: m, timeZone: Self.utc) == "lab-2 is not reachable since 14:10: Send is off, nothing is queued.")
+        #expect(FarRules.sendReason(FX.farOldMachine, in: m, timeZone: Self.utc) == "lab-3 needs an update before it can take a Send from here. Copy still works.")
+        #expect(FarRules.sheetLine(FX.farUpMachine, in: m, timeZone: Self.utc) == "The answer sheet of a conversation on lab-1 is sent from the web reader page.")
+        #expect(FarRules.sheetLine(FX.farDownMachine, in: m, timeZone: Self.utc) == "lab-2 is not reachable since 14:10. Nothing is queued for it.")
         #expect(FarRules.starReason(FX.farUpMachine, in: m) == "lab-1 keeps the stars of its own conversations. Change them on the web reader page.")
         #expect(FarRules.chipHelp(FX.farUpMachine, in: m, timeZone: Self.utc) == "This conversation is on lab-1.")
         #expect(FarRules.chipHelp(FX.farDownMachine, in: m, timeZone: Self.utc) == "This conversation is on lab-2. lab-2 is not reachable since 14:10.")
@@ -178,15 +181,11 @@ import AppKit
         let bar = try #require(m.bar)
         #expect(m.farMachine == FX.farUpMachine && m.machines.count == 4)
         #expect(m.turnCount == 3 && acting(shown(m)) == [])
-        // The bar: the reason, nothing typed goes anywhere, no Turn on, no pointer.
+        // The bar sends to that machine (slice X2) and to nothing else. It has no pointer: the turns have no Reply yet.
         bar.text = "are you there"
-        #expect(bar.disabledReason == "Read only: this conversation is on lab-1. Send from the web reader page.")
-        #expect(!bar.canSend && !bar.boxEnabled && !bar.canTurnOn && bar.toLine == nil)
+        #expect(bar.disabledReason == nil && bar.canSend && bar.boxEnabled)
+        #expect(bar.toLine == "To far-review on lab-1 \u{00B7} working")
         #expect(!bar.point(DraftTarget(title: "t", pointer: "p")) && bar.target == nil)
-        bar.press()
-        // The batch's key would move the words out of the box into the list that goes with the next Send.
-        #expect(!bar.handle(.addEnter) && !bar.handle(.enter))
-        #expect(bar.text == "are you there")
         // The star and the marks.
         #expect(!m.canStar && m.starDisabledReason == "lab-1 keeps the stars of its own conversations. Change them on the web reader page.")
         await m.toggleStar()
@@ -200,7 +199,8 @@ import AppKit
         await m.marks.done(MarksStore.key(first, .reply))
         await m.marks.clearQueue()
         #expect(await writer.calls.isEmpty, "nothing was posted")
-        #expect(await sender.calls.isEmpty, "nothing was sent")
+        let localCalls = await sender.calls.count, awayCalls = await sender.farCalls.count
+        #expect(localCalls == 0 && awayCalls == 0, "nothing was sent")
         // The step sheet: its output is that machine's, and "Ask about this" does nothing.
         m.openStep(0, atTurn: m.controller.uids.firstIndex(of: first) ?? 0)
         try await until { if case .ready = m.stepOutputs { return true }; return false }
@@ -285,6 +285,36 @@ import AppKit
         conversations[i]["stamp"] = stamp
         index["conversations"] = conversations
         try JSONSerialization.data(withJSONObject: index).write(to: url)
+    }
+
+    /// The far conversation's pane changes state in the list with nothing new in the conversation.
+    func setPane(_ folder: URL, status: String) throws {
+        let url = folder.appendingPathComponent("index.json")
+        var index = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var conversations = try #require(index["conversations"] as? [[String: Any]])
+        let i = try #require(conversations.firstIndex { $0["id"] as? String == FX.farSession })
+        var pane = try #require(conversations[i]["pane"] as? [String: Any])
+        pane["status"] = status
+        conversations[i]["pane"] = pane
+        index["conversations"] = conversations
+        try JSONSerialization.data(withJSONObject: index).write(to: url)
+    }
+
+    @Test func sendFollowsTheFarPaneWhenNothingElseChanged() async throws {
+        let folder = try folder()
+        let source = AwaySource(FolderReaderSource(folder: folder))
+        let (m, _, _) = try await model(source: source)
+        let bar = try #require(m.bar)
+        bar.text = "are you there"
+        let reads = source.reads
+        #expect(bar.disabledReason == nil)
+        try setPane(folder, status: "blocked")
+        await m.pollOnce()
+        #expect(bar.disabledReason != nil && !bar.canSend, "a permission prompt comes with nothing new in the conversation")
+        try setPane(folder, status: "idle")
+        await m.pollOnce()
+        #expect(bar.disabledReason == nil && bar.canSend && bar.toLine == "To far-review on lab-1 \u{00B7} idle")
+        #expect(source.reads == reads, "the conversation is not read again for it")
     }
 
     @Test func aKeptCopyGivenWhileTheMachineAnswersIsReadAgain() async throws {
@@ -546,11 +576,12 @@ import AppKit
         await m.answerSheet.opened()
         m.answerSheet.pick("A1", "a")
         #expect(!m.answerSheet.message.isEmpty)
-        #expect(m.answerSheet.sendReason == "Read only: this conversation is on lab-1. Send from the web reader page.")
+        #expect(m.answerSheet.sendReason == "The answer sheet of a conversation on lab-1 is sent from the web reader page.")
         #expect(!m.answerSheet.canSend)
         m.answerSheet.send()
         try await Task.sleep(nanoseconds: 100_000_000)
-        #expect(await sender.calls.isEmpty, "nothing was sent")
+        let sheetCalls = await sender.calls.count, farCalls = await sender.farCalls.count
+        #expect(sheetCalls == 0 && farCalls == 0, "nothing was sent")
     }
 
     @Test func anObjectUnderAMachinesFolderIsThatMachinesWhateverTheFieldSays() throws {
