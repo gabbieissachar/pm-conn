@@ -63,7 +63,43 @@ public enum SessionChoice {
     }
 }
 
-/// The session chosen last time, kept as a list of names so that loading several sessions at once (a later step) needs no new saved format. One entry today.
+/// Several sessions of this Mac at once (multi-machine slice H3d; README "Choosing the Herdr session"). Conn shows one session as it always has and can load others beside it, each as a machine of
+/// the fleet. The saved list (`SessionMemory`) holds both: the first name is the session shown, the others are the ones ticked in the chooser. Pure rules.
+public enum LoadedSessions {
+    /// The first `limit` names are loaded; the rest are handed back, so that leaving them out can be said.
+    public static func fitting(_ names: [String], limit: Int) -> (loaded: [String], leftOut: [String]) {
+        let n = max(0, limit)
+        return (Array(names.prefix(n)), Array(names.dropFirst(n)))
+    }
+
+    /// The ticked sessions of a saved list, for a launch that shows `shown`. The saved first name is the session that was shown: when it is not the one shown now (it is gone, or `--session` named
+    /// another) it is not loaded, so a saved list of one name behaves as it did before there were ticks.
+    public static func atLaunch(remembered: [String], shown: String) -> [String] {
+        SessionMemory.clean(Array(remembered.dropFirst())).filter { $0 != shown }
+    }
+
+    /// The ticked sessions after a person picks `name` to be shown, when `shown` was shown (nil: none was) and `ticked` were loaded beside it. A pick of a ticked session swaps the two, so
+    /// nothing the person ticked goes away. Any other pick replaces the shown session and leaves the ticks alone.
+    public static func afterPick(_ name: String, shown: String?, ticked: [String]) -> [String] {
+        guard let i = ticked.firstIndex(of: name) else { return ticked.filter { $0 != shown } }
+        var out = ticked
+        if let shown = shown, shown != name { out[i] = shown } else { out.remove(at: i) }
+        return SessionMemory.clean(out)
+    }
+
+    /// The chooser's rows: Herdr's own, then each ticked session Herdr no longer lists (renamed or deleted), as a stopped one, so it can still be unticked.
+    public static func rows(listed: [HerdrSessionInfo], ticked: [String]) -> [HerdrSessionInfo] {
+        let names = Set(listed.map(\.name))
+        return listed + ticked.filter { !names.contains($0) }.map { HerdrSessionInfo(name: $0, running: false) }
+    }
+
+    /// Whether the chooser shows tick boxes: two sessions can be picked, or one is ticked already. With one running session and nothing ticked the list is as it always was.
+    public static func offersTicks(listed: [HerdrSessionInfo], ticked: [String]) -> Bool {
+        !ticked.isEmpty || listed.filter(\.selectable).count >= 2
+    }
+}
+
+/// The session chosen last time and the ones ticked beside it, kept as a list of names: the first is the one shown.
 public enum SessionMemory {
     /// The preferences key (an array of strings).
     public static let defaultsKey = "conn.herdr.sessions"

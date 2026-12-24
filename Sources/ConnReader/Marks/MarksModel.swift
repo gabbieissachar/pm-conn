@@ -3,6 +3,9 @@
 //
 // A change is shown once it is saved: it is sent, and the list the store answers with replaces ours. A refused or lost write changes nothing on
 // screen, says why in the notice, and is followed by a fresh read. A read that started before a write finished is dropped, since it may be older.
+// Another machine's conversation (multi-machine slice X2) keeps its pins and hidden parts on that machine: a change names it, the lists hold that
+// machine's items with their `machine`, and a change that machine cannot take now is refused at the click in the page's words. The queue is this
+// Mac's for every conversation.
 // With no backend and no writer, or with the writes switch off (slice Q1), every control says so and nothing is sent. Reads are three small GETs, on open, after
 // every write of our own and every ten seconds while the column is on screen. A reader can be made without the marks (no button, no panel and no
 // read), and a reader can follow another's marks (a Watch column follows the Reader column's: ROADMAP N140). Foundation and SwiftUI only: macOS and iOS.
@@ -101,15 +104,21 @@ import SwiftUI
 
     /// The session ids of the conversation on screen, as the page's `session.ids || [session.id]`; a pin or a queue is kept under any of them.
     public var conversationIDs: [String] {
-        // Another machine's conversation keeps its marks on that machine: this machine's lists say nothing about it, and nothing is added to them for it.
-        guard let e = host?.entry, e.machine == nil else { return [] }
-        var ids = e.ids
-        if !ids.contains(e.id) { ids.insert(e.id, at: 0) }
+        guard let e = host?.entry else { return [] }
+        return Self.ids(e.id, e.ids)
+    }
+
+    private static func ids(_ conv: String, _ had: [String]) -> [String] {
+        var ids = had
+        if !ids.contains(conv) { ids.insert(conv, at: 0) }
         return Array(ids.prefix(64))
     }
 
-    public var pinsHere: [Mark] { store.pins(in: conversationIDs) }
-    public var hiddenHere: [Mark] { store.hidden(in: conversationIDs) }
+    /// The linked machine the conversation on screen runs on; nil for this Mac's.
+    private var machine: String? { host?.entry?.machine }
+
+    public var pinsHere: [Mark] { store.pins(in: conversationIDs, machine: machine) }
+    public var hiddenHere: [Mark] { store.hidden(in: conversationIDs, machine: machine) }
     public var queueHere: [QueueItem] { store.queue(in: conversationIDs) }
 
     /// Whether a part is hidden in this conversation and not on show (the jumps from one turn to the next skip it).
@@ -123,17 +132,10 @@ import SwiftUI
 
     // MARK: The keys the text is built with
 
-    private func ids(ofConversation conv: String) -> [String] {
-        let e = host?.conversations.first { $0.id == conv } ?? (host?.entry?.id == conv ? host?.entry : nil)
-        guard e?.machine == nil else { return [] }
-        var ids = e?.ids ?? []
-        if !ids.contains(conv) { ids.insert(conv, at: 0) }
-        return Array(ids.prefix(64))
-    }
-
     private func keys(forConversation conv: String) -> [String: Set<String>] {
         if let k = keyCache[conv] { return k }
-        let k = store.keys(showHidden: showHidden, in: ids(ofConversation: conv))
+        let e = host?.conversations.first { $0.id == conv } ?? (host?.entry?.id == conv ? host?.entry : nil)
+        let k = store.keys(showHidden: showHidden, in: Self.ids(conv, e?.ids ?? []), machine: e?.machine)
         keyCache[conv] = k
         return k
     }
@@ -181,6 +183,8 @@ import SwiftUI
         readProblem = problem
         if read > 0 { loaded = true }
         adopt(next)
+        // The linked machines' stars go with the marks' beat (the reader model keeps them, for the picker).
+        await host?.readFarStars(b)
     }
 
     private static func fetch(_ b: MarksBackend, _ kind: MarkKind) async -> Result<Data, Error> {
@@ -291,11 +295,19 @@ import SwiftUI
 
     private func at(of turn: Turn, _ part: MarkPart) -> Double { (part == .message ? turn.at : (turn.replyAt ?? turn.at)) ?? 0 }
 
-    /// The turn a button was on, its conversation and the key of the part; nil (with a notice) when a mark cannot be kept for it.
-    private func target(_ uid: String, _ part: MarkPart) -> (turn: Turn, conv: String, key: String)? {
-        guard let host, host.entry?.machine == nil, let conv = host.entry?.id, let turn = host.turn(uid) else { return nil }
-        guard MarksStore.validUID(uid), MarksStore.validConv(conv) else { notify("The reader cannot keep a mark for this turn: its id is not one the reader accepts.", error: true); return nil }
-        return (turn, conv, MarksStore.key(uid, part))
+    /// The turn a button was on, its conversation, the key of the part and the conversation's machine; nil (with a notice) when a mark cannot be
+    /// kept for it.
+    private func target(_ uid: String, _ part: MarkPart) -> (turn: Turn, conv: String, key: String, machine: String?)? {
+        guard let host, let e = host.entry, let turn = host.turn(uid) else { return nil }
+        guard MarksStore.validUID(uid), MarksStore.validConv(e.id) else { notify("The reader cannot keep a mark for this turn: its id is not one the reader accepts.", error: true); return nil }
+        return (turn, e.id, MarksStore.key(uid, part), e.machine)
+    }
+
+    /// Whether a mark of `kind` kept on `machine` can change now; says why when it cannot (the page's words). This Mac's always can.
+    private func canKeep(_ kind: MarkKind, on machine: String?) -> Bool {
+        let why = FarRules.keptReason(kind.keptOn(machine), kind == .pin ? "a pin" : "what is hidden", cap: kind == .pin ? "kept" : "hidden", in: host?.machines ?? [])
+        if let why { notify(why, error: true) }
+        return why == nil
     }
 
     /// A click on a turn's Pin, Hide or Queue (Unpin, Show again, Done) button.
@@ -305,16 +317,24 @@ import SwiftUI
         let tag = kind.rawValue + t.key
         guard inFlight.insert(tag).inserted else { return }
         defer { inFlight.remove(tag) }
+        // A pin or a hidden part is taken off where it is kept, which a mark says; a new one goes to the conversation's machine, whose own count
+        // is the one its store caps.
         switch kind {
         case .pin:
-            if isPinnedHere(t.key) { await send(.pin, MarksStore.unpinBody(key: t.key), failure: "Could not change the pin") }
-            else if store.pins.count >= MarksStore.maxPins { notify("There are \(MarksStore.maxPins) pins already: unpin some first.", error: true) }
-            else { await send(.pin, MarksStore.pinBody(key: t.key, conv: t.conv, at: at(of: t.turn, part)), failure: "Could not change the pin") }
+            if let pin = pinsHere.first(where: { $0.key == t.key }) { await unpin(pin) }
+            else if !canKeep(.pin, on: t.machine) { return }
+            else if store.pins.filter({ $0.machine == t.machine }).count >= MarksStore.maxPins { notify("There are \(MarksStore.maxPins) pins already: unpin some first.", error: true) }
+            else { await send(.pin, MarksStore.pinBody(key: t.key, conv: t.conv, at: at(of: t.turn, part), machine: t.machine), failure: "Could not change the pin") }
         case .hide:
-            if isHiddenHere(uid: uid, part: part) { await unhide(t.key) }
-            else if store.hidden.count >= MarksStore.maxHidden { notify("There are \(MarksStore.maxHidden) hidden messages already: show some again first.", error: true) }
-            else if await send(.hide, MarksStore.hideBody(key: t.key, conv: t.conv, at: at(of: t.turn, part)), failure: "Could not hide the \(part.name)") != nil {
-                notify("Hid the \(part.name).", undoLabel: "Undo") { [weak self] in Task { await self?.unhide(t.key) } }
+            if isHiddenHere(uid: uid, part: part) {
+                // Show again takes off every copy that counts here: this Mac's and the conversation's machine's.
+                for mark in hiddenHere where mark.key == t.key { guard await unhide(mark.key, on: mark.machine) else { return } }
+            }
+            else if !canKeep(.hide, on: t.machine) { return }
+            else if store.hidden.filter({ $0.machine == t.machine }).count >= MarksStore.maxHidden { notify("There are \(MarksStore.maxHidden) hidden messages already: show some again first.", error: true) }
+            else if await send(.hide, MarksStore.hideBody(key: t.key, conv: t.conv, at: at(of: t.turn, part), machine: t.machine), failure: "Could not hide the \(part.name)") != nil {
+                // The Undo may be pressed on another conversation: it keeps the machine this went to.
+                notify("Hid the \(part.name).", undoLabel: "Undo") { [weak self] in Task { await self?.unhide(t.key, on: t.machine) } }
             }
         case .queue:
             guard part == .reply else { return }
@@ -324,27 +344,32 @@ import SwiftUI
         }
     }
 
-    public func unpin(_ key: String) async {
+    /// Takes a pin off where it is kept.
+    public func unpin(_ pin: Mark) async {
         guard canWrite else { notify(Self.writesOffText, error: true); return }
-        await send(.pin, MarksStore.unpinBody(key: key), failure: "Could not unpin")
+        guard canKeep(.pin, on: pin.machine) else { return }
+        await send(.pin, MarksStore.unpinBody(key: pin.key, machine: pin.machine), failure: "Could not unpin")
     }
 
     /// A pin's short label: one line, at most 80 characters (what is typed is made so). An empty one takes the label off.
-    public func describe(_ key: String, _ text: String) async -> Bool {
+    public func describe(_ pin: Mark, _ text: String) async -> Bool {
         guard canWrite else { notify(Self.writesOffText, error: true); return false }
-        return await send(.pin, MarksStore.describeBody(key: key, description: text), failure: "Could not save the pin description") != nil
+        guard canKeep(.pin, on: pin.machine) else { return false }
+        return await send(.pin, MarksStore.describeBody(key: pin.key, description: text, machine: pin.machine), failure: "Could not save the pin description") != nil
     }
 
-    public func unhide(_ key: String) async {
-        guard canWrite else { notify(Self.writesOffText, error: true); return }
-        await send(.hide, MarksStore.unhideBody(key: key), failure: "Could not show it again")
+    /// Shows one hidden part again, on the machine that keeps it (nil: this Mac). False when it was not saved.
+    @discardableResult func unhide(_ key: String, on machine: String?) async -> Bool {
+        guard canWrite else { notify(Self.writesOffText, error: true); return false }
+        guard canKeep(.hide, on: machine) else { return false }
+        return await send(.hide, MarksStore.unhideBody(key: key, machine: machine), failure: "Could not show it again") != nil
     }
 
     /// Done: the reply is off the queue. Undo puts it back as it was (the store's own stamp); nothing else is taken with it. Undo goes to the
     /// conversation the reply was in, whatever is on screen by then.
     public func done(_ key: String) async {
         guard canWrite else { notify(Self.writesOffText, error: true); return }
-        guard host?.entry?.machine == nil, let conv = conversation else { return }
+        guard let conv = conversation else { return }
         let ids = conversationIDs
         guard let data = await send(.queue, MarksStore.queueRemoveBody(conv: conv, ids: ids, key: key), failure: "Could not mark the reply done") else { return }
         let removed = MarksStore.queueItems(data, field: "removed")
@@ -354,7 +379,7 @@ import SwiftUI
 
     public func clearQueue() async {
         guard canWrite else { notify(Self.writesOffText, error: true); return }
-        guard host?.entry?.machine == nil, let conv = conversation else { return }
+        guard let conv = conversation else { return }
         let ids = conversationIDs
         guard let data = await send(.queue, MarksStore.queueClearBody(conv: conv, ids: ids), failure: "Could not clear the queue") else { return }
         let cleared = MarksStore.queueItems(data, field: "cleared")

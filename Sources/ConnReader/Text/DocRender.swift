@@ -26,7 +26,7 @@ enum DocRender {
     static func markdown(_ source: String, uid: String) -> Rendered {
         let (front, body) = DocBrowse.splitFrontMatter(DocBrowse.lines(source))
         var b = TurnTextBuilder(uid: uid, hash: hash(source))
-        b.paths = false
+        b.paths = .off
         var headings: [Heading] = []
         let look = TurnTextMaker.Look(font: TurnTextMaker.body, color: .label)
         if let front { TurnTextMaker.blocks([.code(language: "front matter", text: front)], into: &b, look: look) }

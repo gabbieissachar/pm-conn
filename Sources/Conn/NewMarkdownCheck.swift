@@ -70,7 +70,12 @@ enum NewMarkdownCheck {
         keyClash(report: report)
 
         // MARK: the panel
-        func readPanel(_ p: NSSavePanel) -> String { "dir=\(p.directoryURL?.path ?? "nil") name=\(p.nameFieldStringValue) types=\(p.allowedContentTypes.map(\.identifier)) prompt=\(p.prompt ?? "-")" }
+        // On a hosted CI Mac every setting of a new panel read back empty in these steps, as if the system's panel service had not answered yet. So they wait for a panel that keeps
+        // what it is given, and each step says how long that took. On a Mac where the first panel does, nothing waits.
+        let asked = ProcessInfo.processInfo.systemUptime
+        await until(20) { !(ed.newMarkdownPanel().prompt ?? "").isEmpty }
+        let answered = String(format: "%.1f", ProcessInfo.processInfo.systemUptime - asked)
+        func readPanel(_ p: NSSavePanel) -> String { "dir=\(p.directoryURL?.path ?? "nil") name=\(p.nameFieldStringValue) types=\(p.allowedContentTypes.map(\.identifier)) prompt=\(p.prompt ?? "-") waited=\(answered) s" }
         let p1 = ed.newMarkdownPanel()
         report("the panel starts in the opened folder and offers Untitled.md, for markdown names only, with a Create button", same(p1.directoryURL, root) && p1.nameFieldStringValue == "Untitled.md"
                && p1.allowedContentTypes.contains { $0.preferredFilenameExtension == "md" } && !p1.allowsOtherFileTypes && p1.canCreateDirectories && p1.prompt == "Create", readPanel(p1))

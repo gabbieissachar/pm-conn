@@ -77,6 +77,7 @@ private func fleet(upMbp: Bool = true, collapsed: Set<MachineID> = [], lastSeen:
         #expect(one.spacesCount(workspaces: { one.view.snapshot(of: $0)?.workspaces ?? [] }) == "3")
         let two = FleetPresentation(view: FleetView([(mac, 0, true, here), (mbp, 1, false, there)]), facts: [])
         #expect(two.spacesCount(workspaces: { two.view.snapshot(of: $0)?.workspaces ?? [] }) == "5 \u{00b7} 2 machines")
+        #expect(two.spacesCount(workspaces: { two.view.snapshot(of: $0)?.workspaces ?? [] }, noun: "sessions") == "5 \u{00b7} 2 sessions")
     }
 
     // MARK: two machines

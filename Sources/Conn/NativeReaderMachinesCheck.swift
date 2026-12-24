@@ -1,7 +1,7 @@
 // `--ui-check` steps for another machine's conversation in the native reader (multi-machine slices X1 and X2, README "The native reader", *Other
 // machines' conversations*). Everything runs in this process on made-up conversations in a temporary folder (`FakeReaderData`, the far conversations
-// and one of this machine's with the same words). The star and the marks go to a recording stand-in writer and the bar to a recording stand-in
-// sender: no reader route, no pane, no other machine and no network is ever reached.
+// and one of this machine's with the same words). The star goes to a recording stand-in writer, the marks to stand-in stores, the files come from
+// a stand-in and the bar sends to a recording stand-in sender: no reader route, no pane, no other machine and no network is ever reached.
 //   CONN_UI_CHECK_ONLY=native-reader-machines CONN_TEST_DEFAULTS=<id> ./run.sh --fixture --native-reader --ui-check     these steps alone
 //   CONN_UI_CHECK_SHOT_DIR=<folder>                                                                                      pictures, light and dark, wide and 300 pt
 import SwiftUI
@@ -25,8 +25,10 @@ enum NativeReaderMachinesCheck {
     private static func narrowShot(_ name: String, folder: URL, session: String, dark: Bool, width: CGFloat = 300, lines: Bool = false, column: Bool = false, unconfirmed: Bool = false, apart: Bool = false, warned: Bool = false, wait: NativeReaderCheck.Wait) async {
         guard let dir = ProcessInfo.processInfo.environment["CONN_UI_CHECK_SHOT_DIR"] else { return }
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        let m = ReaderModel(source: FolderReaderSource(folder: folder), cacheDir: nil)
+        let m = ReaderModel(source: FixtureDocumentSource(FolderReaderSource(folder: folder)), cacheDir: nil)
         m.writer = FixtureReaderWriter()
+        m.marks.backend = FixtureMarks(pins: [Mark(key: MarksStore.key(FX.uid(FX.farSession, 2), .reply), conv: FX.farSession, at: 1, stamp: 2, machine: FX.farUpMachine)],
+                                       stars: [Star(conv: FX.farSession, starred: 3, machine: FX.farUpMachine)])
         let sender = FixtureSender()
         let storage = MemoryDraftStorage()
         m.bar = MessageBarModel(drafts: DraftStore(storage: storage), sender: sender, gate: OpenSendGate())
@@ -80,7 +82,8 @@ enum NativeReaderMachinesCheck {
         setvbuf(stdout, nil, _IOLBF, 0)
         let reader = model.nativeReader, c = reader.controller
         let saved = (on: model.nativeReaderOn, web: model.showWeb, tab: model.webTab, appearance: model.appearance, follows: model.readerFollows,
-                     source: reader.source, writer: reader.writer, bar: reader.bar, lines: reader.showsMachineLines)
+                     source: reader.source, writer: reader.writer, bar: reader.bar, lines: reader.showsMachineLines,
+                     marks: reader.marks.backend, editor: reader.onOpenFile, system: reader.onOpenExternal, choice: reader.documentsChoice.value)
         let until = NativeReaderCheck.until
 
         report("native reader machines: Conn's header leaves the machine lines to the window's title bar", !saved.lines, "showsMachineLines=\(saved.lines)")
@@ -96,9 +99,14 @@ enum NativeReaderMachinesCheck {
         let dir = base.appendingPathComponent("live")
         let local = FX.Conversation(id: localID, pane: "far-review", exchanges: FX.farExchanges(id: localID), outputs: FX.farOutputs(id: localID), entryFields: ["pane": ["label": "far-review", "live": true]])
         try? FX.write([local] + FX.farConversations(), to: dir, machines: FX.fixtureMachines())
-        reader.source = FolderReaderSource(folder: dir)
+        reader.source = FixtureDocumentSource(FolderReaderSource(folder: dir))
         let writer = FixtureReaderWriter(), sender = FixtureSender()
         reader.writer = writer
+        reader.marks.backend = FixtureMarks()
+        var editor: [String] = [], system: [String] = []
+        reader.onOpenFile = { editor.append($0) }
+        reader.onOpenExternal = { path, _ in system.append(path) }
+        reader.documentsChoice.change { $0 = DocumentsChoice.Value() }
         let bar = MessageBarModel(drafts: DraftStore(storage: MemoryDraftStorage()), sender: sender, gate: OpenSendGate())
         reader.bar = bar
 
@@ -122,10 +130,14 @@ enum NativeReaderMachinesCheck {
         let upRow = rows.first { $0.id == FX.farSession }?.text ?? "", downRow = rows.first { $0.id == FX.farDownSession }?.text ?? ""
         report("native reader machines: the picker leads a far row with its machine and says what it last reported",
                upRow.hasPrefix("lab-1 \u{00B7} Working \u{00B7} far-review") && downRow.hasPrefix("lab-2 \u{00B7} unknown since "), "up=\(upRow) down=\(downRow)")
-        report("native reader machines: no button and no path link acts on this Mac", acting(c).isEmpty, "acting=\(acting(c))")
+        let farLinks = acting(c), farFiles = farLinks.filter { $0.hasPrefix("conn-reader:file") }
+        let listed = [FX.farPath, FX.farDataPath].map(ReaderController.fileLink(forPath:))
+        report("native reader machines: a far turn has Pin, Hide, Queue and Reply, no answer sheet button, and links only the files it lists",
+               ["pin", "hide", "queue", "reply"].allSatisfy { name in farLinks.contains { $0.contains("a=\(name)") } } && !farLinks.contains { $0.contains("a=sheet") }
+               && !farFiles.isEmpty && farFiles.allSatisfy(listed.contains), "acting=\(farLinks)")
         await shot(model, "native-reader-machines-far-light.png")
 
-        // 3. The bar says where it sends and sends there; nothing else acts on the conversation.
+        // 3. The bar says where it sends and sends there; the star and the pin are kept on that machine.
         report("native reader machines: the bar of another machine's conversation names the agent and its machine",
                bar.boxEnabled && bar.disabledReason == nil && bar.toLine == "To far-review on lab-1 \u{00B7} working", "to=\(bar.toLine ?? "none") reason=\(bar.disabledReason ?? "none")")
         await sender.answerFar { _ in .noAnswer }
@@ -135,11 +147,13 @@ enum NativeReaderMachinesCheck {
         _ = await until(wait, 10) { bar.canRetry }
         await reader.toggleStar()
         await reader.marks.toggle(.pin, uid: FX.uid(FX.farSession, 0), part: .reply)
-        await wait(0.4)
-        let far = await sender.farCalls, sent = await sender.calls.count, wrote = await writer.calls.count
-        report("native reader machines: a message goes to that machine, and no star or pin does",
-               far.map(\.machine) == [FX.farUpMachine] && far.map(\.session) == [FX.farSession] && sent == 0 && wrote == 0 && !reader.canStar
-               && reader.starDisabledReason?.hasPrefix("lab-1 keeps the stars") == true, "far=\(far.map(\.machine)) sent=\(sent) wrote=\(wrote)")
+        _ = await until(wait, 5) { !reader.marks.pinsHere.isEmpty }
+        c.settle(); await wait(0.4)
+        let far = await sender.farCalls, sent = await sender.calls.count, wrote = await writer.calls
+        report("native reader machines: a message, the star and a pin go to that machine",
+               far.map(\.machine) == [FX.farUpMachine] && far.map(\.session) == [FX.farSession] && sent == 0 && wrote.map(\.route) == ["stars"]
+               && wrote.first?.json?["machine"] as? String == FX.farUpMachine && reader.isStarred && reader.marks.pinsHere.map(\.machine) == [FX.farUpMachine],
+               "far=\(far.map(\.machine)) sent=\(sent) wrote=\(wrote.map(\.route)) pins=\(reader.marks.pinsHere.map { $0.machine ?? "here" })")
         report("native reader machines: a message with no answer is back in the box with Retry",
                bar.canRetry && bar.text == "are you there" && bar.dockStatus()?.words == "Not confirmed: the reader did not answer. It may have been sent.", "status=\(bar.dockStatus()?.words ?? "none") text=\(bar.text)")
         await shot(model, "native-reader-machines-retry-light.png")
@@ -176,12 +190,38 @@ enum NativeReaderMachinesCheck {
         reader.closeStep()
         await wait(0.4)
 
+        // 4b. That machine's files: listed, read in the view, never opened on this Mac.
+        let link = ReaderController.fileLink(forPath: FX.farPath)
+        var clicked = false
+        if let at = c.offset(ofLink: link, inTurn: FX.uid(FX.farSession, 0)) { clicked = c.activate(link: link, atOffset: at) }
+        _ = await until(wait, 10) { reader.documentsOpen && reader.currentDocument?.id == FX.FarFileID.plan && reader.documentContent != .opening && reader.documentContent != .empty }
+        let opened = reader.documentsOpen && reader.currentDocument?.id == FX.FarFileID.plan
+        await wait(0.4)
+        await shot(model, "native-reader-machines-file-light.png")
+        let file = reader.currentDocument?.doc
+        let offered = file.map { reader.canOpenInEditor($0) || reader.canOpenAlone($0) } ?? true
+        reader.openInEditor()
+        reader.openAlone()
+        reader.showDocument(FX.FarFileID.page)  // an HTML page: this Mac's own would open outside
+        await wait(0.6)
+        await shot(model, "native-reader-machines-page-light.png")
+        report("native reader machines: that machine's file is read in the Documents view and never opened on this Mac",
+               clicked && opened && !offered && editor.isEmpty && system.isEmpty, "clicked=\(clicked) opened=\(opened) offered=\(offered) editor=\(editor) system=\(system)")
+        reader.closeDocuments()
+        await wait(0.4)
+
         // 5. A machine that does not answer.
         await show(FX.farDownSession)
         report("native reader machines: a conversation of a machine that does not answer says since when, and that nothing is queued",
                reader.farMachine == FX.farDownMachine && bar.disabledReason?.hasPrefix("lab-2 is not reachable since ") == true
                && bar.disabledReason?.hasSuffix("Send is off, nothing is queued.") == true && bar.boxEnabled, "reason=\(bar.disabledReason ?? "none")")
         await shot(model, "native-reader-machines-down-light.png")
+        await reader.marks.toggle(.pin, uid: FX.uid(FX.farDownSession, 0), part: .reply)
+        await wait(0.4)
+        report("native reader machines: a machine that does not answer is sent no pin, and the reader says why",
+               reader.marks.notice?.text.hasPrefix("lab-2 is not reachable since ") == true && reader.marks.pinsHere.isEmpty, "notice=\(reader.marks.notice?.text ?? "none")")
+        await shot(model, "native-reader-machines-refused-light.png")
+        reader.marks.dismissNotice()
 
         // 6. Pictures: dark, and a column of 300 pt, with and without the header's own machine lines (the iPhone's).
         await show(FX.farSession)
@@ -200,7 +240,24 @@ enum NativeReaderMachinesCheck {
         await narrowShot("native-reader-machines-360-lines-light.png", folder: dir, session: FX.farDownSession, dark: false, width: 360, lines: true, wait: wait)
         await narrowShot("native-reader-machines-360-lines-dark.png", folder: dir, session: FX.farSession, dark: true, width: 360, lines: true, wait: wait)
 
-        // 7. Back on this machine the bar and the buttons are as they were.
+        // 7. The far star and pin are taken off again, on the machine that keeps them.
+        await show(FX.farSession)
+        reader.marks.togglePanel(.pins)
+        await wait(0.5)
+        await shot(model, "native-reader-machines-pins-light.png")
+        reader.marks.pinsOfEveryConversation = true
+        await wait(0.5)
+        await shot(model, "native-reader-machines-pins-all-light.png")
+        reader.marks.pinsOfEveryConversation = false
+        reader.marks.togglePanel(.pins)
+        await reader.toggleStar()
+        await reader.marks.toggle(.pin, uid: FX.uid(FX.farSession, 0), part: .reply)
+        let last = await writer.calls.last?.json
+        report("native reader machines: unstarring and unpinning name that machine too",
+               last?["op"] as? String == "unstar" && last?["machine"] as? String == FX.farUpMachine && !reader.isStarred && reader.marks.pinsHere.isEmpty,
+               "last=\(last ?? [:]) pins=\(reader.marks.pinsHere.count)")
+
+        // 8. Back on this machine the bar and the buttons are as they were.
         await show(localID)
         report("native reader machines: back on this machine the bar, the buttons and the links are there again",
                reader.farMachine == nil && bar.boxEnabled && bar.disabledReason == nil && acting(c).count == here.count, "far=\(reader.farMachine ?? "no") acting=\(acting(c).count) of \(here.count)")
@@ -210,6 +267,10 @@ enum NativeReaderMachinesCheck {
         reader.source = saved.source
         reader.writer = saved.writer
         reader.bar = saved.bar
+        reader.marks.backend = saved.marks
+        reader.onOpenFile = saved.editor
+        reader.onOpenExternal = saved.system
+        reader.documentsChoice.change { $0 = saved.choice }
         model.readerFollows = saved.follows
         model.appearance = saved.appearance
         model.webTab = saved.tab

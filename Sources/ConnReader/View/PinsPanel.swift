@@ -15,23 +15,26 @@ struct PinsPanel: View {
         let pin: Mark
         let turn: Turn?
         let order: Int
-        var id: String { pin.key }
+        // This Mac's pin and a far one can name one key: each is its own row.
+        var id: String { (pin.machine ?? "") + "/" + pin.key }
     }
 
     private var rows: [Row] {
         let order = Dictionary(model.controller.uids.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
-        let here = Set(marks.conversationIDs)
-        let all = marks.store.pins.map { Row(pin: $0, turn: here.contains($0.conv) ? model.turn($0.uid) : nil, order: order[$0.uid] ?? Int.max) }
-        if marks.pinsOfEveryConversation { return all }
+        let here = marks.pinsHere
+        func row(_ pin: Mark, held: Bool) -> Row { Row(pin: pin, turn: held ? model.turn(pin.uid) : nil, order: order[pin.uid] ?? Int.max) }
+        if marks.pinsOfEveryConversation { return marks.store.pins.map { row($0, held: here.contains($0)) } }
         // Newest pinned first; pins of one moment keep the conversation's reading order.
-        return all.filter { here.contains($0.pin.conv) }.sorted { a, b in
+        return here.map { row($0, held: true) }.sorted { a, b in
             a.pin.stamp != b.pin.stamp ? a.pin.stamp > b.pin.stamp : a.order != b.order ? a.order < b.order : a.pin.at < b.pin.at
         }
     }
 
-    private func title(of conv: String) -> String {
-        guard let e = model.conversations.first(where: { $0.id == conv || $0.ids.contains(conv) }) else { return "session " + conv.prefix(8) }
-        return e.pane ?? String(e.id.prefix(8))
+    /// The conversation a pin is in, led by its machine's name when that is not this Mac.
+    private func title(of pin: Mark) -> String {
+        let e = model.conversations.first { ($0.id == pin.conv || $0.ids.contains(pin.conv)) && MarksStore.counts(pin, on: $0.machine) }
+        let name = e.map { $0.pane ?? String($0.id.prefix(8)) } ?? "session " + pin.conv.prefix(8)
+        return (e?.machine ?? pin.machine).map { FarRules.label(of: $0, in: model.machines) + " \u{00B7} " + name } ?? name
     }
 
     private func meta(_ r: Row) -> String {
@@ -43,7 +46,7 @@ struct PinsPanel: View {
             at = p.part == .reply ? (t.replyAt ?? t.at) : t.at
         } else { who = p.part == .reply ? "Reply" : "Message"; at = p.at }
         let when = TurnTextMaker.when(at)
-        return [who, when.isEmpty ? nil : when, marks.pinsOfEveryConversation ? title(of: p.conv) : nil].compactMap { $0 }.joined(separator: " \u{00B7} ")
+        return [who, when.isEmpty ? nil : when, marks.pinsOfEveryConversation ? title(of: p) : nil].compactMap { $0 }.joined(separator: " \u{00B7} ")
     }
 
     private func line(_ r: Row) -> String {
@@ -74,7 +77,7 @@ struct PinsPanel: View {
                             VStack(alignment: .leading, spacing: 0) {
                                 MarksRow(meta: meta(r), line: line(r), dim: r.turn == nil, identifier: "native-reader-pin-row", tap: { marks.open(r.pin) }) {
                                     if editing != r.id { Button("Edit") { draft = r.pin.description ?? ""; editing = r.id }.disabled(!marks.canWrite).accessibilityIdentifier("native-reader-pin-edit") }
-                                    Button("Unpin") { Task { await marks.unpin(r.pin.key) } }.disabled(!marks.canWrite).accessibilityIdentifier("native-reader-pin-unpin")
+                                    Button("Unpin") { Task { await marks.unpin(r.pin) } }.disabled(!marks.canWrite).accessibilityIdentifier("native-reader-pin-unpin")
                                 }
                                 if editing == r.id { editor(r.pin) }
                                 Divider()
@@ -109,6 +112,6 @@ struct PinsPanel: View {
     }
 
     private func save(_ p: Mark) {
-        Task { if await marks.describe(p.key, draft) { editing = nil } }
+        Task { if await marks.describe(p, draft) { editing = nil } }
     }
 }

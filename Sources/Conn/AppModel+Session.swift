@@ -83,9 +83,10 @@ extension AppModel {
         guard !endpoint.isRemote else { toast("This copy shows the machine \(endpointName); it does not switch sessions"); return false }
         if sessionPhase == .connected, name == endpoint.session {
             sessionChooserShown = false
-            if HerdrSessions.usableName(name), SessionMemory.load(from: Self.defaults, key: sessionMemoryKey) != [name] {
-                SessionMemory.save([name], to: Self.defaults, key: sessionMemoryKey)
-                toast("Session \(name) will open next time")
+            let saved = SessionMemory.load(from: Self.defaults, key: sessionMemoryKey)
+            if HerdrSessions.usableName(name), saved != [name] + tickedSessions {
+                rememberSessions(shown: name)
+                if saved.first != name { toast("Session \(name) will open next time") }
             }
             return true
         }

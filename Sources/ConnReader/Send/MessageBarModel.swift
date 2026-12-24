@@ -656,10 +656,8 @@ public struct BarNotice: Equatable, Sendable {
     }
     private var noticeCounter = 0
 
-    /// A Reply or an "Ask about this" puts a pointer on the bar and keeps what is typed. False while a message is in its window, and for
-    /// another machine's conversation, whose turns have no Reply yet (slice X2, part C).
+    /// A Reply or an "Ask about this" puts a pointer on the bar and keeps what is typed. False while a message is in its window.
     @discardableResult public func point(_ t: DraftTarget) -> Bool {
-        if farMachine != nil { return false }
         if isHeld {
             if let c = conversation { fail(heldHere ? "The message is in its Undo window. Undo it first, or wait a moment." : Self.anotherHeld, conversation: c) }
             return false

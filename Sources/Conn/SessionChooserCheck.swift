@@ -13,6 +13,29 @@ import ConnCore
 
 @MainActor
 enum SessionChooserCheck {
+    /// The chooser's own view as pixels, in the appearance the model is in, on the window's background as a popover has one. A popover's content view alone is drawn without the
+    /// material behind it, so a picture of that would not show what a person sees in the dark appearance.
+    static func picture(of model: AppModel, to url: URL, wait: (Double) async -> Void) async {
+        let dark = model.themeIsDark
+        let host = NSHostingView(rootView: AnyView(SessionChooserView().environmentObject(model).background(Color(nsColor: .windowBackgroundColor)).ignoresSafeArea()))
+        host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let size = host.fittingSize
+        guard size.width > 0, size.height > 0 else { return }
+        // In a window of its own that is never put on a screen: laid over the main window's content it would take the window's own lines (the status bar's edge) into the picture.
+        let own = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
+        own.isReleasedWhenClosed = false
+        own.appearance = host.appearance
+        own.contentView = host
+        host.frame = NSRect(origin: .zero, size: size)
+        host.layoutSubtreeIfNeeded()
+        await wait(0.4)
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
+        rep.size = size
+        host.cacheDisplay(in: host.bounds, to: rep)
+        Capture.writePNG(rep, to: url)
+    }
+
     static func run(model: AppModel, report: (String, Bool, String) -> Void, wait: (Double) async -> Void) async {
         guard model.config.fixture, model.endpoint.isStandIn, model.sessionPhase == .connected, model.endpoint.session == "fake" else {
             print("ui-check: SKIP session chooser (needs the stand-in Herdr on its session fake)"); return
@@ -39,28 +62,8 @@ enum SessionChooserCheck {
         }
         /// The status bar's session text opens the chooser as a popover: is there one on screen now (a window of its own, which a window capture does not see)?
         func popoverOpen() -> Bool { NSApp.windows.contains { $0.className.contains("Popover") && $0.contentView != nil } }
-        /// The chooser's own view as pixels, in the appearance the model is in, on the window's background as a popover has one. A popover's content view alone is drawn without the
-        /// material behind it, so a picture of that would not show what a person sees in the dark appearance.
         func chooserShot(_ name: String) async {
-            guard let dir = shots else { return }
-            let dark = model.themeIsDark
-            let host = NSHostingView(rootView: AnyView(SessionChooserView().environmentObject(model).background(Color(nsColor: .windowBackgroundColor)).ignoresSafeArea()))
-            host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            let size = host.fittingSize
-            guard size.width > 0, size.height > 0 else { return }
-            // In a window of its own that is never put on a screen: laid over the main window's content it would take the window's own lines (the status bar's edge) into the picture.
-            let own = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
-            own.isReleasedWhenClosed = false
-            own.appearance = host.appearance
-            own.contentView = host
-            host.frame = NSRect(origin: .zero, size: size)
-            host.layoutSubtreeIfNeeded()
-            await wait(0.4)
-            guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
-            rep.size = size
-            host.cacheDisplay(in: host.bounds, to: rep)
-            Capture.writePNG(rep, to: dir.appendingPathComponent(name))
+            if let dir = shots { await picture(of: model, to: dir.appendingPathComponent(name), wait: wait) }
         }
         /// Open the popover from the status bar (the same flag the menu item sets), say whether it opened, take the picture of its content, close it.
         func popoverShot(_ name: String) async -> Bool {
@@ -134,6 +137,7 @@ enum SessionChooserCheck {
         report("session chooser: the pick is remembered as a list of one name", memory() == ["fake-b"] && (defaults.array(forKey: key) as? [String]) == ["fake-b"], "saved=\(memory())")
         report("session chooser: the selection is the new session's (cleared, then chosen from its own agents), and the comparison is closed",
                model.selectedRef.map { model.snapshot.agent($0) != nil } == true && model.compareRef == nil, "selected=\(model.selectedRef?.description ?? "-")")
+        model.setWindowVisible(true)   // macOS reports the test window covered when its Space is not shown, and the stream then waits (see `Diagnostics`)
         _ = await until { model.primary.state == .live }
         let observer = model.primary.processID.flatMap { ProcessProbe.arguments($0) } ?? []
         report("session chooser: the pane stream is the new session's (its observer was started for fake-b, not fake)",
@@ -290,5 +294,6 @@ enum SessionChooserCheck {
         await restore()
         report("session chooser: the check leaves Conn on session fake with the remembered choice as it found it",
                model.endpoint.session == "fake" && model.sessionPhase == .connected && (defaults.object(forKey: key) == nil) == (originalMemory == nil), "session=\(model.endpoint.session) saved=\(memory())")
+        await SessionChooserMultiCheck.run(model: model, report: report, wait: wait)
     }
 }

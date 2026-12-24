@@ -108,11 +108,13 @@ public final class ReaderConnection: Sendable {
         } catch { throw RequestFailure(underlying: error) }
     }
 
-    /// A request with the token header set, for a GET or a POST.
-    static func authorised(_ url: URL, method: String, token: ReaderToken) -> URLRequest {
+    /// A request with the token header set, for a GET or a POST. `machines` adds the header that asks for other machines' things with theirs
+    /// named (`ReaderRoutePath.machinesHeader`).
+    static func authorised(_ url: URL, method: String, token: ReaderToken, machines: Bool = false) -> URLRequest {
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.setValue(token.reveal(), forHTTPHeaderField: tokenHeader)
+        if machines { req.setValue("1", forHTTPHeaderField: ReaderRoutePath.machinesHeader) }
         return req
     }
 
@@ -120,9 +122,9 @@ public final class ReaderConnection: Sendable {
     func get(_ url: URL) async throws -> Data { try await getNoting(url).data }
 
     /// A GET as `get`, which also says whether the answer is a copy kept from before.
-    func getNoting(_ url: URL) async throws -> (data: Data, keptCopy: Bool) {
+    func getNoting(_ url: URL, machines: Bool = false) async throws -> (data: Data, keptCopy: Bool) {
         let r: Answer
-        do { r = try await exchangeNoting { Self.authorised(url, method: "GET", token: $0) } }
+        do { r = try await exchangeNoting { Self.authorised(url, method: "GET", token: $0, machines: machines) } }
         catch let f as RequestFailure { throw f.underlying }
         if r.status != 200 { throw ReaderSourceError.status(r.status) }
         return (r.data, r.keptCopy)

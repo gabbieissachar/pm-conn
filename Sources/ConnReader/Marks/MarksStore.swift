@@ -57,6 +57,14 @@ public struct QueueItem: Equatable, Sendable {
     public var uid: String { MarksStore.split(key)?.uid ?? "" }
 }
 
+/// A starred conversation as the reader lists it: its id, when it was starred, and the machine that keeps the star (nil: this Mac).
+public struct Star: Equatable, Sendable {
+    public let conv: String
+    public let starred: Double
+    public let machine: String?
+    public init(conv: String, starred: Double = 0, machine: String? = nil) { self.conv = conv; self.starred = starred; self.machine = machine }
+}
+
 /// One conversation's queue as the store keeps it.
 public struct QueueEntry: Equatable, Sendable {
     public let conv: String
@@ -162,6 +170,19 @@ public struct MarksStore: Equatable, Sendable {
         }
     }
 
+    /// The stars an answer lists, the newest first (the order the page shows them in), or nil when it lists none. One that names a machine which
+    /// is no machine id is left out, as a mark is.
+    public static func stars(_ data: Data) -> [Star]? {
+        guard let raw = object(data)?["stars"] as? [Any] else { return nil }
+        let stars: [Star] = raw.compactMap { s in
+            guard let o = s as? [String: Any], let conv = o["conv"] as? String else { return nil }
+            var machine: String?
+            if let m = o["machine"] { guard let s = m as? String, ObjectPath.validMachine(s) else { return nil }; machine = s }
+            return Star(conv: conv, starred: number(o["starred"]) ?? 0, machine: machine)
+        }
+        return stars.enumerated().sorted { ($0.element.starred, $1.offset) > ($1.element.starred, $0.offset) }.map(\.element)
+    }
+
     /// The item a queue change answered with (`added`, `removed`), and the items of `cleared`.
     public static func queueItems(_ data: Data, field: String) -> [QueueItem] {
         guard let o = object(data) else { return [] }
@@ -186,12 +207,14 @@ public struct MarksStore: Equatable, Sendable {
 
     /// The keys of each turn's marks: `pinned:in`, `pinned:reply`, `hidden:in`, `hidden:reply` (a hidden part that is not drawn) or
     /// `hiddenshown:in`, `hiddenshown:reply` (hidden, and the hidden are on show), `queued:reply` and `queuepos:<place>of<count>`. By turn id. `ids` limits them to the marks kept
-    /// under one conversation's session ids (the page lists a conversation's marks by them); nil takes every mark.
-    public func keys(showHidden: Bool, in ids: [String]? = nil) -> [String: Set<String>] {
+    /// under one conversation's session ids (the page lists a conversation's marks by them), a conversation that runs on `machine` (nil: this
+    /// Mac); nil `ids` takes every mark.
+    public func keys(showHidden: Bool, in ids: [String]? = nil, machine: String? = nil) -> [String: Set<String>] {
         func mine(_ conv: String) -> Bool { ids?.contains(conv) ?? true }
+        func kept(_ m: Mark) -> Bool { ids == nil || (mine(m.conv) && Self.counts(m, on: machine)) }
         var out: [String: Set<String>] = [:]
-        for m in pins where mine(m.conv) { if let p = m.parts { out[p.uid, default: []].insert("pinned:" + p.part.rawValue) } }
-        for m in hidden where mine(m.conv) { if let p = m.parts { out[p.uid, default: []].insert((showHidden ? "hiddenshown:" : "hidden:") + p.part.rawValue) } }
+        for m in pins where kept(m) { if let p = m.parts { out[p.uid, default: []].insert("pinned:" + p.part.rawValue) } }
+        for m in hidden where kept(m) { if let p = m.parts { out[p.uid, default: []].insert((showHidden ? "hiddenshown:" : "hidden:") + p.part.rawValue) } }
         // A queued reply also has its place in its conversation's queue, oldest first (`queuepos:2of5`: the page's chip "Queued · 2 of 5").
         for q in queues where mine(q.conv) {
             let order = q.items.sorted { $0.queued < $1.queued }
@@ -203,9 +226,13 @@ public struct MarksStore: Equatable, Sendable {
     public func isHidden(uid: String, part: MarkPart) -> Bool { hidden.contains { $0.key == MarksStore.key(uid, part) } }
     public func isPinned(_ key: String) -> Bool { pins.contains { $0.key == key } }
 
-    /// This conversation's items, by the session ids it has had (`conv` is any of them).
-    public func pins(in ids: [String]) -> [Mark] { pins.filter { ids.contains($0.conv) } }
-    public func hidden(in ids: [String]) -> [Mark] { hidden.filter { ids.contains($0.conv) } }
+    /// Whether a mark counts for a conversation that runs on `machine` (nil: this Mac): it names no machine, or that one. One of another machine
+    /// never counts, whatever conversation id it names (the page's rule for its hidden list, taken for pins too).
+    public static func counts(_ m: Mark, on machine: String?) -> Bool { m.machine == nil || m.machine == machine }
+
+    /// This conversation's items, by the session ids it has had (`conv` is any of them) and the machine it runs on.
+    public func pins(in ids: [String], machine: String? = nil) -> [Mark] { pins.filter { ids.contains($0.conv) && Self.counts($0, on: machine) } }
+    public func hidden(in ids: [String], machine: String? = nil) -> [Mark] { hidden.filter { ids.contains($0.conv) && Self.counts($0, on: machine) } }
 
     /// The queue of a conversation as the page reads it: the items of every queue under one of its ids, each key once (the oldest stamp), oldest
     /// reply first (`replyqueue.js` `items`).

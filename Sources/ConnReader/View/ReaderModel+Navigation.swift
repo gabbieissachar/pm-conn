@@ -13,8 +13,13 @@ struct ReaderNavigation: Equatable {
     var firstAt: Double?
     var lastAt: Double?
     var notice: String?
+    /// This Mac's starred conversations, in the order given (Conn gives the order of its chips).
     var starred: [String] = []
+    /// The stars the linked machines keep, the newest first: apart from this Mac's, so giving that list again drops none of them.
+    var farStars: [Star] = []
     var starring = false
+    /// Counts the star changes, so a read of the far stars that one overtook is dropped.
+    var starChanges = 0
     /// Some turn carries a task tag, so the page has a By task button for the conversation (slice Q6); false until every turn is in.
     var hasTasks = false
 }
@@ -79,7 +84,7 @@ extension ReaderModel {
 
     /// The conversations the menu lists, in the page's order (`PickerRules.sections`).
     public var pickerSections: [PickerSection] {
-        PickerRules.sections(conversations, starred: navigation.starred, current: entry?.id, machines: machines, status: statusText)
+        PickerRules.sections(conversations, starred: starredConversations, current: entry?.id, machines: machines, status: statusText)
     }
 
     /// A choice in the menu: that conversation is shown. A row names a conversation by its id; one the index dropped while the menu was open is not shown.
@@ -90,39 +95,65 @@ extension ReaderModel {
 
     // MARK: The star
 
-    /// The conversations that are starred, in the order the picker lists them (the app keeps this equal to Conn's chip order; a star changed here
-    /// follows the reader's answer).
-    public var starredConversations: [String] { navigation.starred }
+    /// The conversations that are starred, in the order the picker lists them: this Mac's in the order given (the app keeps them equal to Conn's
+    /// chips), then the linked machines' newest first, each of those while the list gives its conversation as that machine's.
+    public var starredConversations: [String] {
+        let far = navigation.farStars.filter { star in conversations.contains { $0.machine == star.machine && PickerRules.ids(of: $0).contains(star.conv) } }
+        return navigation.starred + far.map(\.conv).filter { !navigation.starred.contains($0) }
+    }
+    /// This Mac's starred conversations, as the app gives them.
     public func setStarred(_ ids: [String]) { if navigation.starred != ids { navigation.starred = ids } }
 
-    public var isStarred: Bool { entry.map { PickerRules.starOf($0, in: navigation.starred) != nil } ?? false }
+    /// The star that names a conversation: its own id of it and the machine that keeps it (nil: this Mac, which is looked at first). Another
+    /// machine's star never names this Mac's conversation.
+    private func heldStar(_ e: LiveIndex.Entry) -> (conv: String, machine: String?)? {
+        if let conv = PickerRules.starOf(e, in: navigation.starred) { return (conv, nil) }
+        guard let machine = e.machine else { return nil }
+        let own = Set(PickerRules.ids(of: e))
+        return navigation.farStars.first { $0.machine == machine && own.contains($0.conv) }.map { ($0.conv, machine) }
+    }
+
+    /// Where a press changes the star: where the held one is kept, else the conversation's machine (the page's `keptOn`).
+    private func starMachine(_ e: LiveIndex.Entry) -> String? { heldStar(e).map { $0.machine } ?? e.machine }
+
+    public var isStarred: Bool { entry.map { heldStar($0) != nil } ?? false }
 
     /// Why the star cannot be pressed now, or nil when it can: no conversation, or the writes setting is off (`writer` is nil).
     public var starDisabledReason: String? {
         if entry == nil { return "There is no conversation to star." }
-        // A star posted here is kept on this machine; another machine keeps its own.
-        if let machine = entry?.machine { return FarRules.starReason(machine, in: machines) }
         if writer == nil { return WritesWords.controlOff }
         if navigation.starring { return "Changing the star." }
         return nil
     }
     public var canStar: Bool { starDisabledReason == nil }
 
-    /// Stars the conversation on screen, or unstars it by the id its star holds (an older id when `/clear` moved the conversation). One request at a
-    /// time. The reader answers with every star, which becomes the list; an answer with none (a stand-in) is applied here. A failure says why for a few seconds.
+    /// Why a press would be refused by the machine that keeps the star (the page's words); nil for this Mac's, and while that machine can.
+    public var starRefusal: String? { entry.flatMap { FarRules.keptReason(starMachine($0), "a star", in: machines) } }
+
+    /// Stars the conversation on screen, or unstars it by the id its star holds (an older id when `/clear` moved the conversation), on the machine
+    /// that keeps it. One request at a time. The reader answers with every star, which becomes the list; an answer with none (a stand-in) is
+    /// applied here. A failure, or a machine that cannot take it now, says why for a few seconds.
     public func toggleStar() async {
-        guard let e = entry, e.machine == nil, let writer, !navigation.starring else { return }
-        let held = PickerRules.starOf(e, in: navigation.starred)
-        let conv = held ?? e.id
+        guard let e = entry, let writer, !navigation.starring else { return }
+        let held = heldStar(e), machine = starMachine(e)
+        let conv = held?.conv ?? e.id
         guard PickerRules.validConv(conv) else { say("Could not change the star: the reader does not accept this conversation's id.", long: true); return }
+        if let why = FarRules.keptReason(machine, "a star", in: machines) { say(why, long: true); return }
         navigation.starring = true
         defer { navigation.starring = false }
+        var body: [String: Any] = ["op": held == nil ? "star" : "unstar", "conv": conv]
+        if let machine { body["machine"] = machine }
         do {
-            let reply = try await writer.post("stars", json: ["op": held == nil ? "star" : "unstar", "conv": conv])
-            if let list = reply.json?["stars"] as? [[String: Any]] {
-                // The reader's own order is the order they were starred in; the newest star leads, as its page lists them.
-                let stars = list.compactMap { s -> (String, Double)? in (s["conv"] as? String).map { ($0, (s["starred"] as? NSNumber)?.doubleValue ?? 0) } }
-                navigation.starred = stars.enumerated().sorted { ($0.element.1, $1.offset) > ($1.element.1, $0.offset) }.map(\.element.0)
+            let reply = try await writer.post("stars", json: body, timeout: machine == nil ? nil : LiveMarksBackend.farWait)
+            navigation.starChanges += 1
+            if let stars = MarksStore.stars(reply.body) {
+                // The answer lists every machine's. This Mac's list is taken from it only when this Mac's changed: the answer does not have
+                // the order the app gave, and the app does not give it again when nothing of it changed.
+                if machine == nil { navigation.starred = stars.filter { $0.machine == nil }.map(\.conv) }
+                navigation.farStars = stars.filter { $0.machine != nil }
+            } else if let machine {
+                navigation.farStars.removeAll { $0.machine == machine && $0.conv == conv }
+                if held == nil { navigation.farStars.insert(Star(conv: conv, machine: machine), at: 0) }
             } else if held == nil {
                 navigation.starred = [conv] + navigation.starred
             } else {
@@ -133,6 +164,16 @@ extension ReaderModel {
         } catch {
             say("Could not change the star: \((error as NSError).localizedDescription)", long: true)
         }
+    }
+
+    /// The linked machines' stars, for the picker: read on the marks' beat, only where the list names a linked machine. A read a star change
+    /// overtook is dropped, and one that fails leaves what was known.
+    func readFarStars(_ backend: MarksBackend) async {
+        guard machines.contains(where: { !$0.isSelf }) else { return }
+        let changes = navigation.starChanges
+        guard let data = try? await backend.stars(), let stars = MarksStore.stars(data), changes == navigation.starChanges, !navigation.starring else { return }
+        let far = stars.filter { $0.machine != nil }
+        if navigation.farStars != far { navigation.farStars = far }
     }
 
     // MARK: The jumps

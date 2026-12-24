@@ -14,10 +14,12 @@ extension AppModel {
 
     // MARK: words
 
-    /// What a person calls the thing sending is turned on for: with one machine its session (or the remote machine's id), with more "SESSION on MACHINE".
+    /// What a person calls the thing sending is turned on for: with one machine its session (or the remote machine's id), with more "SESSION on MACHINE", and "session SESSION" for a
+    /// ticked session of this Mac, which is its own machine.
     func sendingName(_ id: MachineID) -> String {
         guard machines.count > 1 else { return endpointName }
         guard let m = machine(id) else { return id.rawValue }
+        if m.kind == .local { return "session \(m.endpoint.session)" }
         return "\(m.tunnel?.farSession ?? m.endpoint.session) on \(id.rawValue)"
     }
 

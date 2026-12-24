@@ -165,6 +165,15 @@ enum UICheck {
         /// Waits for a stream (a child process, a first frame) to reach a state, up to `timeout` seconds. A fixed pause is a guess about how
         /// long the machine takes to start a process, and it was wrong whenever the machine was busy; a check that needs a live stream asks for it.
         func until(_ timeout: Double = 12, _ done: () -> Bool) async { var t = 0.0; while !done() && t < timeout { await wait(0.1); t += 0.1 } }
+        // macOS reports the transparent test window covered whenever it is not on the Space being shown (a person working in a
+        // full-screen app or on another desktop), and the pane streams then pause (`setWindowVisible`). A step that reads a live
+        // stream declares the window on screen first and waits for its stream again.
+        func onScreen() async {
+            guard !model.windowVisible else { return }
+            model.setWindowVisible(true)
+            await until { model.primary.state == .live }
+            await wait(0.8)
+        }
         // SwiftUI builds the menus once, from the flag the launch had; flipping the flag in this process does not rebuild them. A check
         // that needs the Agent view's menu items runs only when the launch had it on (`--agent-view`), and says so when it does not.
         // `CONN_UI_CHECK_ONLY=agent-menus` runs just those steps, in an `--agent-view` launch.
@@ -302,6 +311,7 @@ enum UICheck {
         let waitingNow = model.waiting.count
         report("Dock badge counts the agents waiting on you", NSApp.dockTile.badgeLabel == (waitingNow > 0 ? "\(waitingNow)" : ""), "badge=\(NSApp.dockTile.badgeLabel ?? "nil") waiting=\(waitingNow)")
         model.select(list[list.count / 2].id); await wait(0.5)
+        await onScreen()
         await until { model.primary.state == .live && model.primary.stats.frames > 0 }
         report("agent mode streams the selected pane", model.primary.state == .live && model.primary.stats.frames > 0, "state=\(model.primary.state) mode=\(model.mode.rawValue) pane=\(model.primary.paneID ?? "nil") selected=\(model.selectedRef.map(String.init(describing:)) ?? "nil") attentive=\(model.attentive) windowVisible=\(model.windowVisible)")
 
@@ -311,19 +321,19 @@ enum UICheck {
             func room() -> String { "view \(Int(e.view.frame.width))x\(Int(e.view.frame.height)) in \(Int(host.bounds.width))x\(Int(host.bounds.height)), \(e.view.gridCols)x\(e.view.gridRows) cells" }
             func fitsRoom() -> Bool { e.view.frame.width <= host.bounds.width + 0.5 && e.view.frame.height <= host.bounds.height + 0.5 }
             // A window of a known size: an inert background window may open at the minimum size.
-            win.setContentSize(NSSize(width: 1500, height: 900)); await wait(0.8)
+            win.setContentSize(NSSize(width: 1500, height: 900)); await wait(0.8); await onScreen()
             let startSize = win.contentView?.frame.size ?? savedSize
             model.setPaneZoom(1, remember: false); await wait(0.5)
             let base = e.view.fontPoints
             let cellInfo = [7.0, 7.5, 8.0, 9.0, 10.0].map { p in "\(p)pt=\(ConnTerminalView.cellSize(forPoints: CGFloat(p), scale: 2).width)x\(ConnTerminalView.cellSize(forPoints: CGFloat(p), scale: 2).height)" }.joined(separator: " ")
             report("pane text fits the pane in width and height", fitsRoom(), "font=\(base) pt, \(room()); mirrored cell sizes \(cellInfo); view cell=\(e.view.frame.width / CGFloat(e.view.gridCols))")
-            win.setContentSize(NSSize(width: startSize.width + 400, height: startSize.height + 250)); await wait(0.8)
+            win.setContentSize(NSSize(width: startSize.width + 400, height: startSize.height + 250)); await wait(0.8); await onScreen()
             let big = e.view.fontPoints
             report("a larger window gives larger text, still fitting", big >= base && fitsRoom(), "font \(base) -> \(big) pt, \(room())")
-            win.setContentSize(NSSize(width: 1000, height: 600)); await wait(0.8)
+            win.setContentSize(NSSize(width: 1000, height: 600)); await wait(0.8); await onScreen()
             let small = e.view.fontPoints
             report("a smaller window gives smaller text (cropped only below the 7 pt floor)", small <= base && (fitsRoom() || small == PaneFit.floorPoints), "font \(base) -> \(small) pt, \(room())")
-            win.setContentSize(startSize); await wait(0.6)
+            win.setContentSize(startSize); await wait(0.6); await onScreen()
             model.zoomPane(1); model.zoomPane(1); await wait(0.5)
             let zoomed = e.view.fontPoints
             report("zoom in makes the text larger than the fit", zoomed > base && model.paneZoom > 1, "zoom=\(model.paneZoom) font=\(zoomed) pt (fit \(base))")
@@ -368,6 +378,7 @@ enum UICheck {
         model.mode = .herdr; await wait(0.3)
         report("herdr screen mode keeps streams stopped", model.primary.paneID == nil)
         model.mode = .agent; await wait(0.3)
+        await onScreen()
         await until { model.primary.state == .live && model.primary.paneID == model.streamPane(model.selectedRef) }
         report("back in agent mode the stream restarts", model.primary.state == .live && model.primary.paneID == model.streamPane(model.selectedRef), "state=\(model.primary.state)")
 
@@ -379,6 +390,7 @@ enum UICheck {
         await AgentViewCheck.runOn(model: model, report: report, wait: wait)
         await wait(2)
 
+        await onScreen()
         model.toggleCompare(); await wait(0.3)
         // A second stream is a process the stand-in starts: on a machine at a load average of 20 to 30 (this one, 2026-11-25, with other workers building) it took more than the 12 s a step usually
         // gets, so these streams wait up to 40 s for what they are waiting for and the step still fails when the stream never comes.
@@ -392,6 +404,7 @@ enum UICheck {
         model.privacy = false
         // A working agent, so "the stream keeps running" can be seen as frames still arriving under the history.
         let working = model.snapshot.agents.first { $0.state == .working }
+        await onScreen()
         if let w = working { model.select(w.id); await wait(0.5); await until(40) { model.primary.state == .live && model.primary.stats.frames > 0 } }
         let framesBefore = model.primary.stats.frames
         model.openHistory(); await wait(0.1)

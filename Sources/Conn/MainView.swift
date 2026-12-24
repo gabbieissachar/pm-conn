@@ -40,7 +40,7 @@ struct SidebarView: View {
         } else {
             // Two or more machines (slice H3b): a group per machine, each with its own spaces.
             VStack(spacing: 0) {
-                header("SPACES", trailing: p.spacesCount(workspaces: shown))
+                header("SPACES", trailing: p.spacesCount(workspaces: shown, noun: app.fleetNoun))
                 FleetSpacesList(groups: groups, selected: app.selectedRef, selectedWorkspaceID: app.selectedWorkspaceID, privacy: app.privacy)
                     .padding(.bottom, Space.xs)
             }
@@ -438,17 +438,14 @@ struct StatusBar: View {
                 Text(why.title)
                 SessionStatusButton()
             case .connected:
-                if machines {
-                    FleetStatusSegments()
-                    ladderNote
-                } else if let remote = app.remote {
-                    RemoteStatusLead(remote: remote)       // `mbp · tunnel up · Herdr sending: off`, or the plain reason and a Reconnect button
+                if let remote = app.remote {
+                    if machines { FleetStatusSegments() }
+                    else { RemoteStatusLead(remote: remote) }       // `mbp · tunnel up · Herdr sending: off`, or the plain reason and a Reconnect button
                 } else {
-                    Text(linkLead)
-                    SessionStatusButton()
-                    if let tail = linkTail { Text(tail) }
-                    ladderNote
+                    // One or several machines: the session button stays at one place, so its popover (the chooser) stays open while a session is ticked.
+                    SessionStatusSegments(lead: linkLead, tail: linkTail)
                 }
+                if machines || app.remote == nil { ladderNote }
             }
             // With several machines the sending control is in each machine's popover.
             // Outside the switch: another machine's sending can be on, or remembered, while this Mac has no session connected, and has to be turned off or forgotten from here.
@@ -465,7 +462,7 @@ struct StatusBar: View {
             if app.sessionPhase == .connected {
                 Text("·").foregroundStyle(.tertiary)
                 if app.machines.count > 1 {
-                    Text("\(app.fleet.agents.count) agents on \(app.fleet.takingPart.count) of \(app.machines.count) machines")
+                    Text("\(app.fleet.agents.count) agents on \(app.fleet.takingPart.count) of \(app.machines.count) \(app.fleetNoun)")
                 } else {
                     Text("\(app.snapshot.agents.count) agents in \(app.snapshot.workspaces.count) spaces")
                 }

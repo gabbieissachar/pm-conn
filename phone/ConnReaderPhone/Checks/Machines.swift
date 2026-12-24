@@ -1,6 +1,6 @@
 // Multi-machine X1 and X2 on the phone: another machine's conversation opens, the picker and the header say which machine it is on and how that
-// machine is, and only its message bar acts. The phone has no window title bar, so the machine lines are under the reader's header. The star and
-// the bar go to the stand-ins this app holds: they talk to no reader and no other machine.
+// machine is, its turns have their own buttons and its star is kept on that machine. The phone has no window title bar, so the machine lines are
+// under the reader's header. The star and the bar go to the stand-ins this app holds: they talk to no reader and no other machine.
 import SwiftUI
 import UIKit
 
@@ -17,21 +17,23 @@ extension PhoneCheck {
         let upRow = rows.first { $0.id == FX.farSession }?.text ?? "", downRow = rows.first { $0.id == FX.farDownSession }?.text ?? ""
         report("the picker leads a far row with its machine and says what it last reported",
                upRow.hasPrefix("lab-1 \u{00B7} Working \u{00B7} far-review") && downRow.hasPrefix("lab-2 \u{00B7} unknown since "), "up=\(upRow) down=\(downRow)")
-        var acting: [String] = []
+        var files: [String] = [], buttons: Set<String> = []
         c.storage.enumerateAttribute(.link, in: NSRange(location: 0, length: c.storage.length)) { v, _, _ in
             guard let url = (v as? URL) ?? (v as? String).flatMap(URL.init(string:)), let action = ReaderAction(url) else { return }
-            if case .file = action { acting.append(url.absoluteString) }
-            if case .turn(let name, _) = action, ["pin", "hide", "queue", "reply", "sheet"].contains(name) { acting.append(url.absoluteString) }
+            if case .file(let path) = action { files.append(path) }
+            if case .turn(let name, _) = action, ["pin", "hide", "queue", "reply", "sheet"].contains(name) { buttons.insert(name) }
         }
-        report("no button and no path link acts on this device", acting.isEmpty, "acting=\(acting)")
+        let chips = c.linkCount(prefix: "conn-reader:turn?a=doc", inTurn: FX.uid(FX.farSession, 0))
+        report("a far turn has Pin, Hide, Queue and Reply, no answer sheet button, its file chips, and no path is a link on this device",
+               buttons == ["pin", "hide", "queue", "reply"] && files.isEmpty && chips > 0, "buttons=\(buttons.sorted()) files=\(files) chips=\(chips)")
         shot("phone-machines-far")
         let writer = r.writer as? FixtureReaderWriter
-        let before = (await writer?.calls.count) ?? 0
         await r.toggleStar()
-        let after = (await writer?.calls.count) ?? 0
-        report("the message bar sends to that machine, and the star posts nothing",
-               r.bar?.disabledReason == nil && r.bar?.toLine == "To far-review on lab-1 \u{00B7} working" && !r.canStar && after == before,
-               "to=\(r.bar?.toLine ?? "none") reason=\(r.bar?.disabledReason ?? "none") calls=\(after - before)")
+        let star = await writer?.calls.last?.json
+        report("the message bar sends to that machine, and the star is kept there",
+               r.bar?.disabledReason == nil && r.bar?.toLine == "To far-review on lab-1 \u{00B7} working" && r.isStarred && star?["op"] as? String == "star" && star?["machine"] as? String == FX.farUpMachine,
+               "to=\(r.bar?.toLine ?? "none") reason=\(r.bar?.disabledReason ?? "none") starred=\(r.isStarred)")
+        await r.toggleStar()
         r.show(session: FX.farDownSession)
         await until(15) { r.phase == .ready && r.whole && r.session == FX.farDownSession }
         c.scrollToBottom(); c.settle(); await wait(0.6)

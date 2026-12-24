@@ -136,7 +136,7 @@ public final class HerdrStore: ObservableObject {
             if link == .live { lastLoss = LinkLoss(snapshot: snapshot, at: t) }
             linkSince = t
         }
-        link = l
+        if link != l { link = l }       // every assignment publishes, and a session that stays down is retried every few seconds
     }
 
     private static func sameKind(_ a: Link, _ b: Link) -> Bool {

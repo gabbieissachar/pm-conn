@@ -2,6 +2,8 @@
 // app and the tests: it answers the three reads and the three kinds of change by the stores' own rules, so the native reader's marks run with no
 // network and no real write. The real stores are the oracle: `MarksStoreTests` replays a recording of their answers against this port. It does not
 // port the queue's `import` operation (the page's one-time move of a browser's queue to the server; the native reader never sends one).
+// A pin or a hidden part that names a `machine` is that machine's store's, apart from this one's, as the node forwards it. The stars are only
+// listed, for a test that seeds them: a star is changed through the writer.
 // Foundation only: macOS and iOS.
 import Foundation
 
@@ -12,13 +14,14 @@ public actor FixtureMarks: MarksBackend {
     private var hiddenRev: Int
     private var queues: [QueueEntry]
     private var queueRev: Int
+    private let stars: [Star]?
     private let now: @Sendable () -> Double
     /// How many changes were sent, by kind (for a check: a store that saw one write per click).
     public private(set) var writes: [MarkKind: Int] = [:]
 
     /// `now` is the store's clock in milliseconds (the reader uses `Date.now()`).
-    public init(pins: [Mark] = [], hidden: [Mark] = [], queues: [QueueEntry] = [], now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 * 1000 }) {
-        self.pins = pins; self.hidden = hidden; self.queues = queues; self.now = now
+    public init(pins: [Mark] = [], hidden: [Mark] = [], queues: [QueueEntry] = [], stars: [Star]? = nil, now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 * 1000 }) {
+        self.pins = pins; self.hidden = hidden; self.queues = queues; self.stars = stars; self.now = now
         pinsRev = pins.isEmpty ? 0 : 1; hiddenRev = hidden.isEmpty ? 0 : 1; queueRev = queues.isEmpty ? 0 : 1
     }
 
@@ -37,6 +40,7 @@ public actor FixtureMarks: MarksBackend {
     private static func markObject(_ m: Mark, stampField: String) -> [String: Any] {
         var o: [String: Any] = ["key": m.key, "conv": m.conv, "at": m.at, stampField: m.stamp]
         if let d = m.description, !d.isEmpty { o["description"] = d }
+        if let machine = m.machine { o["machine"] = machine }
         return o
     }
 
@@ -48,6 +52,15 @@ public actor FixtureMarks: MarksBackend {
         // The real store prunes on its own read, and the revision moves when something went.
         if kind == .queue { pruned() }
         return Self.json(view(kind))
+    }
+
+    public func stars() async throws -> Data {
+        guard let stars else { throw MarksError.noRoutes }
+        return Self.json(["status": "ok", "rev": 1, "stars": stars.map { s in
+            var o: [String: Any] = ["conv": s.conv, "starred": s.starred]
+            if let machine = s.machine { o["machine"] = machine }
+            return o
+        }])
     }
 
     private func view(_ kind: MarkKind) -> [String: Any] {
@@ -77,6 +90,12 @@ public actor FixtureMarks: MarksBackend {
         for name in body.keys where !allowed.contains(name) { throw rejected("Unknown field.") }
     }
 
+    private static func checkMachine(_ body: [String: Any]) throws -> String? {
+        guard let v = body["machine"] else { return nil }
+        guard let machine = v as? String, ObjectPath.validMachine(machine) else { throw rejected("Unknown machine.") }
+        return machine
+    }
+
     private static func checkKey(_ body: [String: Any]) throws -> String {
         guard let key = body["key"] as? String, MarksStore.split(key) != nil else { throw rejected("Invalid message id.") }
         return key
@@ -94,22 +113,23 @@ public actor FixtureMarks: MarksBackend {
 
     private func changePins(_ body: [String: Any]) throws -> [String: Any] {
         let op = body["op"] as? String
-        try Self.checkFields(body, allowed: op == "pin" ? ["op", "key", "conv", "at", "description"] : op == "describe" ? ["op", "key", "description"] : ["op", "key"])
+        try Self.checkFields(body, allowed: (op == "pin" ? ["op", "key", "conv", "at", "description"] : op == "describe" ? ["op", "key", "description"] : ["op", "key"]) + ["machine"])
         guard op == "pin" || op == "unpin" || op == "describe" else { throw Self.rejected("Unknown operation.") }
-        let key = try Self.checkKey(body)
+        let key = try Self.checkKey(body), machine = try Self.checkMachine(body)
         func answer() -> [String: Any] { ["status": "ok", "rev": pinsRev, "pins": pins.map { Self.markObject($0, stampField: "pinned") }] }
-        let has = pins.contains { $0.key == key }
+        func mine(_ m: Mark) -> Bool { m.key == key && m.machine == machine }
+        let has = pins.contains(where: mine)
         if op == "unpin" {
             guard has else { return answer() }
-            pins.removeAll { $0.key == key }; pinsRev += 1
+            pins.removeAll(where: mine); pinsRev += 1
             return answer()
         }
         if op == "describe" {
             let value = try Self.description(body["description"], required: true) ?? ""
-            guard has, let at = pins.firstIndex(where: { $0.key == key }) else { return answer() }
+            guard has, let at = pins.firstIndex(where: mine) else { return answer() }
             let c = pins[at]
             if (c.description ?? "") == value { return answer() }
-            pins[at] = Mark(key: c.key, conv: c.conv, at: c.at, stamp: c.stamp, description: value.isEmpty ? nil : value)
+            pins[at] = Mark(key: c.key, conv: c.conv, at: c.at, stamp: c.stamp, description: value.isEmpty ? nil : value, machine: c.machine)
             pinsRev += 1
             return answer()
         }
@@ -117,9 +137,9 @@ public actor FixtureMarks: MarksBackend {
         guard let at = Self.finite(body["at"]) else { throw Self.rejected("Invalid time.") }
         let value = try Self.description(body["description"], required: false)
         if has { return answer() }
-        if pins.count >= MarksStore.maxPins { throw Self.rejected("Too many pins: unpin some first.", status: 409, code: "too_many") }
+        if pins.filter({ $0.machine == machine }).count >= MarksStore.maxPins { throw Self.rejected("Too many pins: unpin some first.", status: 409, code: "too_many") }
         var more = pins
-        more.append(Mark(key: key, conv: conv, at: at, stamp: now() / 1000, description: (value ?? "").isEmpty ? nil : value))
+        more.append(Mark(key: key, conv: conv, at: at, stamp: now() / 1000, description: (value ?? "").isEmpty ? nil : value, machine: machine))
         // Newest pinned first; a stable sort, so pins of one moment keep the order they were in.
         pins = more.enumerated().sorted { a, b in a.element.stamp != b.element.stamp ? a.element.stamp > b.element.stamp : a.offset < b.offset }.map(\.element)
         pinsRev += 1
@@ -128,21 +148,22 @@ public actor FixtureMarks: MarksBackend {
 
     private func changeHidden(_ body: [String: Any]) throws -> [String: Any] {
         let op = body["op"] as? String
-        try Self.checkFields(body, allowed: op == "hide" ? ["op", "key", "conv", "at"] : ["op", "key"])
+        try Self.checkFields(body, allowed: (op == "hide" ? ["op", "key", "conv", "at"] : ["op", "key"]) + ["machine"])
         guard op == "hide" || op == "unhide" else { throw Self.rejected("Unknown operation.") }
-        let key = try Self.checkKey(body)
+        let key = try Self.checkKey(body), machine = try Self.checkMachine(body)
         func answer() -> [String: Any] { ["status": "ok", "rev": hiddenRev, "hidden": hidden.map { Self.markObject($0, stampField: "hidden") }] }
-        let has = hidden.contains { $0.key == key }
+        func mine(_ m: Mark) -> Bool { m.key == key && m.machine == machine }
+        let has = hidden.contains(where: mine)
         if op == "unhide" {
             guard has else { return answer() }
-            hidden.removeAll { $0.key == key }; hiddenRev += 1
+            hidden.removeAll(where: mine); hiddenRev += 1
             return answer()
         }
         guard let conv = body["conv"] as? String, MarksStore.validConv(conv) else { throw Self.rejected("Invalid conversation id.") }
         guard let at = Self.finite(body["at"]) else { throw Self.rejected("Invalid time.") }
         if has { return answer() }
-        if hidden.count >= MarksStore.maxHidden { throw Self.rejected("Too many hidden messages: show some again first.", status: 409, code: "too_many") }
-        hidden.append(Mark(key: key, conv: conv, at: at, stamp: now() / 1000))
+        if hidden.filter({ $0.machine == machine }).count >= MarksStore.maxHidden { throw Self.rejected("Too many hidden messages: show some again first.", status: 409, code: "too_many") }
+        hidden.append(Mark(key: key, conv: conv, at: at, stamp: now() / 1000, machine: machine))
         hiddenRev += 1
         return answer()
     }

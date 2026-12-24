@@ -90,7 +90,7 @@ public struct WritesKit {
             bar?.setConversation(entry); noteHeaderEntry(entry); search.conversationChanged(to: entry?.id)
         }
     }
-    /// The linked machine the conversation on screen lives on, nil for this machine's own. Only the message bar acts there (multi-machine X2).
+    /// The linked machine the conversation on screen lives on, nil for this machine's own. What acts there is in README "The native reader", *Other machines' conversations*.
     @Published public private(set) var farMachine: String?
     /// The next look reads the conversation on screen again though its stamp has not moved: its machine did not answer meanwhile, or what
     /// was read was a copy the node kept from before, so what is on screen may be behind it.
@@ -1091,8 +1091,7 @@ public struct WritesKit {
         let gen = generation
         guard let index = await readIndex(gen), gen == generation else { return false }
         noteIndex(index)
-        guard let fresh = listed(e, in: index), let data = try? await source.object(fresh.object),
-              let conv = try? LiveConversation.decode(data), gen == generation else { return false }
+        guard let fresh = listed(e, in: index), let conv = try? await source.conversation(of: fresh), gen == generation else { return false }
         moveOpenState(to: fresh)  // as `pollOnce`: a `/clear` gave it a new id, and what is open goes on under it
         entry = fresh
         if let p = fresh.pane { title = p }

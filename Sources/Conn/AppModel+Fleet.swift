@@ -2,7 +2,8 @@
 //
 // What belongs to one machine (spaces and tabs, a pane's text, its history, sending, the permission watch) reads `snapshot`, which is the snapshot of the selected agent's machine. What means
 // "all machines" (the AGENTS list, Cmd+1 to Cmd+9, Cmd+J and the arrows, the needs-you count, the Dock badge, the menu bar) reads `fleet`, whose rule is ConnCore's `FleetView`.
-// The first machine keeps `AppModel`'s own `store`, `client` and `endpoint`, so the session switch is as it was; the others are made here from the machine list.
+// The first machine keeps `AppModel`'s own `store`, `client` and `endpoint`, so the session switch is as it was; the others are made here from the machine list, and from the sessions ticked
+// in the chooser (`AppModel+LocalSessions.swift`).
 import SwiftUI
 import Combine
 import ConnCore
@@ -34,8 +35,13 @@ extension AppModel {
     /// The machine a row of another machine names: its label, only when the fleet has more than one machine (a copy with one machine shows no machine at all). The chip (slice H3b) shows it.
     func machineSuffix(for agent: Agent) -> String? { presentation().chip(for: agent) }
 
-    /// The id a control, a placeholder or a tooltip names the machine by; nil with one machine, which shows no machine at all.
-    func machineName(_ id: MachineID) -> String? { machines.count > 1 ? id.rawValue : nil }
+    /// The id a control, a placeholder or a tooltip names the machine by; nil with one machine, which shows no machine at all. A ticked session of this Mac is named by its
+    /// session: its id is made from that name (lower case, cut at 16 characters).
+    func machineName(_ id: MachineID) -> String? {
+        guard machines.count > 1 else { return nil }
+        if let m = machine(id), m.kind == .local { return m.label }
+        return id.rawValue
+    }
 
     // MARK: an agent's working folder
 
@@ -78,21 +84,29 @@ extension AppModel {
             }
         }
         machines = all
-        for m in all {
-            m.promptWatch.$panes.dropFirst().sink { [weak self] _ in
-                self?.objectWillChange.send()
-                DispatchQueue.main.async { self?.refreshDockBadge(); self?.controlObserve(); self?.nativeReader.bar?.refresh(); self?.watch.refreshBars() }
-            }.store(in: &fleetBag)
-            m.promptWatch.$choice.dropFirst().sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &fleetBag)
-        }
+        for m in all { watchMachine(m) }
         attachPeerAsks()
-        for m in all.dropFirst() {
-            m.store.objectWillChange.sink { [weak self] _ in
-                self?.objectWillChange.send()
-                DispatchQueue.main.async { self?.snapshotChanged() }
-            }.store(in: &fleetBag)
-            m.tunnel?.objectWillChange.sink { [weak self] _ in DispatchQueue.main.async { self?.objectWillChange.send() } }.store(in: &fleetBag)
-        }
+    }
+
+    /// Follow a machine: its permission prompts, and, for a machine other than the first, its snapshots and its tunnel (the first machine's snapshots are `bindStore`'s). What is kept in
+    /// `m.subscriptions` ends when the machine is taken out of the fleet.
+    func watchMachine(_ m: Machine) {
+        m.promptWatch.$panes.dropFirst().sink { [weak self] _ in
+            self?.objectWillChange.send()
+            DispatchQueue.main.async { self?.refreshDockBadge(); self?.controlObserve(); self?.nativeReader.bar?.refresh(); self?.watch.refreshBars() }
+        }.store(in: &m.subscriptions)
+        m.promptWatch.$choice.dropFirst().sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &m.subscriptions)
+        guard m.kind != .primary else { return }
+        m.store.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+            DispatchQueue.main.async { self?.snapshotChanged() }
+        }.store(in: &m.subscriptions)
+        m.tunnel?.objectWillChange.sink { [weak self] _ in DispatchQueue.main.async { self?.objectWillChange.send() } }.store(in: &fleetBag)
+    }
+
+    /// Start a machine other than the first (its store, tunnel and permission watch).
+    func startMachine(_ m: Machine) {
+        m.start(followed: { [weak self, id = m.id] in self?.enterChoicePane(on: id) }, active: { [weak self] in self.map { $0.windowVisible && $0.attentive } ?? false })
     }
 
     // MARK: asks of other machines (slice H5)
@@ -119,10 +133,11 @@ extension AppModel {
         openAsks.setPeer(url: url, sessions: peerAskSessions)
     }
 
-    /// Whether the agent runs on a machine other than the first one, whose conversations are this Mac's reader's only through a link (`farSessions`).
-    func isOnAnotherMachine(_ agent: Agent) -> Bool { agent.machine != primaryMachineID }
+    /// Whether the agent runs on another computer, whose conversations are this Mac's reader's only through a link (`farSessions`). A session of this Mac ticked in the chooser
+    /// (slice H3d) is not another computer: its conversations are on this Mac.
+    func isOnAnotherMachine(_ agent: Agent) -> Bool { agent.machine != primaryMachineID && machine(agent.machine)?.kind != .local }
 
-    /// The machine the notice over the Reader column names: the selected agent's, when it is not the first one.
+    /// The machine the notice over the Reader column names: the selected agent's, when it runs on another computer.
     var noTranscriptMachine: String? { selectedAgent.flatMap { isOnAnotherMachine($0) ? machineLabel($0.machine) : nil } }
 
     /// The machine chip of a Watch column: its agent's, or, when Conn does not see the agent (its machine is down, or has not answered yet), the machine the reader lists the conversation for.
@@ -134,9 +149,7 @@ extension AppModel {
 
     /// Start the machines other than the first (their stores, tunnels and permission watches).
     func startFleet() {
-        for m in machines.dropFirst() {
-            m.start(followed: { [weak self, id = m.id] in self?.enterChoicePane(on: id) }, active: { [weak self] in self.map { $0.windowVisible && $0.attentive } ?? false })
-        }
+        for m in machines.dropFirst() { startMachine(m) }
     }
 
     func fleetWoke() { for m in machines.dropFirst() { m.wake() } }

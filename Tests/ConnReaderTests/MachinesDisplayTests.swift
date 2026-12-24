@@ -80,16 +80,32 @@ import AppKit
 
     // MARK: The text
 
-    @Test func aFarTurnDrawsNoButtonAndNoFileLink() async throws {
+    /// The names of the turn buttons among the links.
+    func buttons(_ links: [String]) -> Set<String> {
+        Set(links.compactMap { link in
+            guard let url = URL(string: link), case .turn(let name, _)? = ReaderAction(url) else { return nil }
+            return ["pin", "hide", "queue", "reply", "sheet"].contains(name) ? name : nil
+        })
+    }
+
+    @Test func aFarTurnDrawsItsOwnButtonsAndNoOtherLinkThatActsHere() async throws {
         let source = FolderReaderSource(folder: try folder())
         let index = try await source.index()
         let far = try await source.conversation(of: try #require(index.entry(forSession: FX.farSession))).turns
         let local = try await source.conversation(of: try #require(index.entry(forSession: Self.localID))).turns
-        // Every open form too: the whole reply, its runs of steps.
+        // Every open form too: the whole reply, its runs of steps. A far turn links only the files it lists itself, so the one that lists none
+        // links no path, though its words name one.
         for open: Set<String> in [[], ["reply", "message", "run:0", "run:0:all"]] {
-            for t in far { #expect(acting(links(TurnTextMaker.make(t, open: open))) == [], "\(t.uid) \(open)") }
+            for t in far {
+                let drawn = links(TurnTextMaker.make(t, open: open))
+                let listed = Set((t.documents + t.inputDocuments).map(\.path))
+                let files = drawn.compactMap { link -> String? in if case .file(let path)? = URL(string: link).flatMap(ReaderAction.init) { return path }; return nil }
+                #expect(files.allSatisfy(listed.contains) && (files.isEmpty || !listed.isEmpty), "\(t.uid) \(open) \(files)")
+                #expect(buttons(drawn) == ["pin", "hide", "queue", "reply"], "no answer sheet: \(t.uid) \(open) \(buttons(drawn))")
+            }
         }
-        // The same words on this machine do draw them, so the check above is not of a text that had none.
+        #expect(far[1].documents.isEmpty && far[0].documents.count == 2, "one turn lists no file")
+        // The same words on this machine do link them, so the check above is not of a text that had none.
         let here = local.flatMap { links(TurnTextMaker.make($0)) }
         #expect(acting(here).contains(ReaderAction.file(FX.farPath).link) && acting(here).contains(ReaderAction.file(FX.farDataPath).link))
         #expect(acting(here).contains { $0.contains("a=pin") } && acting(here).contains { $0.contains("a=reply") })
@@ -99,11 +115,18 @@ import AppKit
         #expect(TurnTextMaker.make(ask).text.contains(FX.farPath), "the path is still read")
         // The folded forms a find or a click opens are built apart from the turn's text.
         for t in far {
-            for d in FoldText.details(turn: t, open: []) { #expect(acting(links(d.target)) == [] && acting(links(d.actual)) == [], "\(t.uid)") }
+            for d in FoldText.details(turn: t, open: []) {
+                for drawn in [links(d.target), links(d.actual)] { #expect(!buttons(drawn).contains("sheet"), "\(t.uid)") }
+            }
         }
     }
 
-    @Test func theBackgroundCacheKeepsAFarTurnWithoutButtons() async throws {
+    @Test func aTurnCachedBeforeFarButtonsIsBuiltAgain() {
+        let turn = Turn(uid: "u1", at: 1, message: "m", reply: "r", replyAt: 2)
+        #expect(turn.hash != turn.hash(version: "l2c-9+c5+d1+c3+q2+q3+q10+q8+q6+q3b+q9"))
+    }
+
+    @Test func theBackgroundCacheKeepsAFarTurnAsTheScreenDrawsIt() async throws {
         let dir = try folder(), cache = FileManager.default.temporaryDirectory.appendingPathComponent("reader-far-cache-\(UUID().uuidString)")
         let source = FolderReaderSource(folder: dir)
         let warmer = CacheWarmer(source: source, dir: cache)
@@ -113,7 +136,8 @@ import AppKit
         let farKept = BuildCache.load(ReaderModel.cacheFolder(in: cache, withMarks: true), id: far.cacheKey)
         let localKept = BuildCache.load(ReaderModel.cacheFolder(in: cache, withMarks: true), id: local.cacheKey)
         #expect(farKept.count == 3 && localKept.count == 3)
-        #expect(farKept.values.allSatisfy { acting(links($0)).isEmpty })
+        #expect(farKept.values.allSatisfy { !buttons(links($0)).contains("sheet") })
+        #expect(farKept.values.contains { buttons(links($0)) == ["pin", "hide", "queue", "reply"] }, "the reader's own buttons, as the screen draws them")
         #expect(localKept.values.contains { !acting(links($0)).isEmpty })
     }
 
@@ -137,7 +161,14 @@ import AppKit
         #expect(FarRules.sendReason(FX.farOldMachine, in: m, timeZone: Self.utc) == "lab-3 needs an update before it can take a Send from here. Copy still works.")
         #expect(FarRules.sheetLine(FX.farUpMachine, in: m, timeZone: Self.utc) == "The answer sheet of a conversation on lab-1 is sent from the web reader page.")
         #expect(FarRules.sheetLine(FX.farDownMachine, in: m, timeZone: Self.utc) == "lab-2 is not reachable since 14:10. Nothing is queued for it.")
-        #expect(FarRules.starReason(FX.farUpMachine, in: m) == "lab-1 keeps the stars of its own conversations. Change them on the web reader page.")
+        // Why a star, a pin or a hidden part cannot change there: the page's three lines (`keptReason`).
+        #expect(FarRules.keptReason(nil, "a star", in: m) == nil)
+        #expect(FarRules.keptReason(FX.farUpMachine, "a star", in: m) == nil && FarRules.keptReason(FX.farUpMachine, "what is hidden", cap: "hidden", in: m) == nil)
+        #expect(FarRules.keptReason(FX.farDownMachine, "a pin", in: m, timeZone: Self.utc) == "lab-2 is not reachable since 14:10, so a pin cannot change now.")
+        #expect(FarRules.keptReason(FX.farOldMachine, "a star", in: m) == "lab-3 needs an update before a star can change there.")
+        #expect(FarRules.keptReason("unlisted", "a star", in: m) == "unlisted needs an update before a star can change there.")
+        let older = [MachineStatus(id: "lab-4", status: .up, caps: ["send"])]
+        #expect(FarRules.keptReason("lab-4", "what is hidden", cap: "hidden", in: older) == "lab-4's copy of the node is older than this one and cannot keep what is hidden yet: copy it again.")
         #expect(FarRules.chipHelp(FX.farUpMachine, in: m, timeZone: Self.utc) == "This conversation is on lab-1.")
         #expect(FarRules.chipHelp(FX.farDownMachine, in: m, timeZone: Self.utc) == "This conversation is on lab-2. lab-2 is not reachable since 14:10.")
         // A node that started while the machine was down never saw it stop.
@@ -176,28 +207,21 @@ import AppKit
         return (m, writer, sender)
     }
 
-    @Test func nothingInAFarConversationActsOnThisMachine() async throws {
+    @Test func nothingInAFarConversationIsSentOrChangedOnThisMachine() async throws {
         let (m, writer, sender) = try await model()
         let bar = try #require(m.bar)
         #expect(m.farMachine == FX.farUpMachine && m.machines.count == 4)
-        #expect(m.turnCount == 3 && acting(shown(m)) == [])
-        // The bar sends to that machine (slice X2) and to nothing else. It has no pointer: the turns have no Reply yet.
+        #expect(m.turnCount == 3)
+        // The bar sends to that machine (slice X2) and to nothing else.
         bar.text = "are you there"
         #expect(bar.disabledReason == nil && bar.canSend && bar.boxEnabled)
         #expect(bar.toLine == "To far-review on lab-1 \u{00B7} working")
-        #expect(!bar.point(DraftTarget(title: "t", pointer: "p")) && bar.target == nil)
-        // The star and the marks.
-        #expect(!m.canStar && m.starDisabledReason == "lab-1 keeps the stars of its own conversations. Change them on the web reader page.")
-        await m.toggleStar()
+        // A turn's Reply points the bar at it.
         let first = FX.uid(FX.farSession, 0)
-        await m.marks.toggle(.pin, uid: first, part: .reply)
-        await m.marks.toggle(.hide, uid: first, part: .reply)
-        await m.marks.toggle(.queue, uid: first, part: .reply)
-        m.marks.openNextQueued()
-        #expect(m.marks.conversationIDs.isEmpty)
-        // The queue panel's Done and Clear all draw no row for a far conversation; called all the same, they post nothing either.
-        await m.marks.done(MarksStore.key(first, .reply))
-        await m.marks.clearQueue()
+        let link = "conn-reader:turn?a=reply"
+        let at = try #require(m.controller.offset(ofLink: link, inTurn: first))
+        #expect(m.controller.activate(link: link, atOffset: at) && bar.target != nil)
+        bar.dropPointer()
         #expect(await writer.calls.isEmpty, "nothing was posted")
         let localCalls = await sender.calls.count, awayCalls = await sender.farCalls.count
         #expect(localCalls == 0 && awayCalls == 0, "nothing was sent")

@@ -3,7 +3,48 @@
 import SwiftUI
 import ConnCore
 
-/// The machines' segments of the status bar. The first machine keeps its session button, so the chooser stays one click away.
+/// The status bar's lead for a session of this Mac: the words around the session button, and with several machines the first machine's segment around it, then the other machines'.
+/// The button is drawn at one place in both layouts: its popover is the chooser, and ticking a session there adds the second machine while the popover is open.
+/// The pieces have no stack of their own, so each is a child of the status bar and a narrow window shortens them one by one. Inside one stack they shared one child's width,
+/// which cut the session button to a single letter at the narrowest window.
+struct SessionStatusSegments: View {
+    @EnvironmentObject var app: AppModel
+    /// The words before and after the session button with one machine (`Live ·`, `· observe only`).
+    let lead: String
+    let tail: String?
+
+    var body: some View {
+        let p = app.presentation()
+        let first = p.segments.first
+        let machine = first.flatMap { app.machine($0.id) }
+        // The bar puts `sm` between its children. With several machines the paddings make that `xs` inside the first segment and `md` between two segments.
+        let inside = first == nil ? 0 : Space.xs - Space.sm
+        let between = Space.md - Space.sm
+        // With several machines the segments keep their words (fixed size, the dot between them included); what gives way on a narrow window is the rest of the bar.
+        if let seg = first, let m = machine {
+            HStack(spacing: Space.xs) {
+                MachineButton(machine: m, segment: seg, text: seg.label)
+                Text("·").foregroundStyle(.tertiary)
+            }
+            .fixedSize()
+        } else {
+            Text(lead)
+        }
+        SessionStatusButton().fixedSize(horizontal: first != nil, vertical: false).padding(.horizontal, inside)
+        if let seg = first, let m = machine {
+            let words = MachineSegment.tail(app: app, machine: m, segment: seg)
+            if !words.isEmpty { Text("· \(words)").lineLimit(1).fixedSize(horizontal: true, vertical: false) }
+        } else if let tail = tail {
+            Text(tail)
+        }
+        ForEach(p.segments.dropFirst(), id: \.id) { seg in
+            if let m = app.machine(seg.id) { MachineSegment(machine: m, segment: seg, first: false).padding(.leading, between) }
+        }
+        if let notice = p.problemsNotice(app.machineProblems) { MachineProblemsButton(notice: notice).padding(.leading, between) }
+    }
+}
+
+/// The machines' segments of a `--remote` copy's status bar with several machines: it shows no session of this Mac, so there is no session button.
 struct FleetStatusSegments: View {
     @EnvironmentObject var app: AppModel
 
@@ -18,31 +59,41 @@ struct FleetStatusSegments: View {
     }
 }
 
-/// One machine's segment: its dot and words are a button that opens the machine's popover.
+/// A machine's dot and words in the status bar: a button that opens the machine's popover.
+struct MachineButton: View {
+    @EnvironmentObject var app: AppModel
+    @ObservedObject var machine: Machine
+    let segment: FleetSegment
+    let text: String
+    @State private var shown = false
+
+    var body: some View {
+        Button { shown.toggle() } label: {
+            HStack(spacing: Space.xs) {
+                MachineDot(level: segment.level, fixture: segment.fixture)
+                Text(text).lineLimit(1).truncationMode(.tail).frame(maxWidth: 300, alignment: .leading).fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(segment.worst ? Color.primary : Color.secondary).fontWeight(segment.worst ? .semibold : .regular)
+            }
+        }
+        .buttonStyle(.plain)
+        .help("\(segment.label): \(segment.level.words). Click for details")
+        .accessibilityIdentifier("status-machine-\(segment.id.rawValue)")
+        .popover(isPresented: $shown, arrowEdge: .top) { MachinePopover(machine: machine, segment: segment).environmentObject(app) }
+    }
+}
+
+/// One machine's segment. The first machine's words are its label alone, with the rest after it.
 struct MachineSegment: View {
     @EnvironmentObject var app: AppModel
     @ObservedObject var machine: Machine
     let segment: FleetSegment
     let first: Bool
-    @State private var shown = false
 
     var body: some View {
         HStack(spacing: Space.xs) {
-            Button { shown.toggle() } label: {
-                HStack(spacing: Space.xs) {
-                    MachineDot(level: segment.level, fixture: segment.fixture)
-                    Text(first ? segment.label : words).lineLimit(1).truncationMode(.tail).frame(maxWidth: 300, alignment: .leading).fixedSize(horizontal: true, vertical: false)
-                        .foregroundStyle(segment.worst ? Color.primary : Color.secondary).fontWeight(segment.worst ? .semibold : .regular)
-                }
-            }
-            .buttonStyle(.plain)
-            .help("\(segment.label): \(segment.level.words). Click for details")
-            .accessibilityIdentifier("status-machine-\(segment.id.rawValue)")
-            .popover(isPresented: $shown, arrowEdge: .top) { MachinePopover(machine: machine, segment: segment).environmentObject(app) }
+            MachineButton(machine: machine, segment: segment, text: first ? segment.label : words)
             if first {
-                // This Mac's own session: the chooser button as the single-machine bar has it, then the words.
-                // A `--remote` copy never switches sessions of this Mac, and the single-machine bar has no chooser button for it either.
-                if app.sessionPhase == .connected, !app.endpoint.isRemote { Text("·").foregroundStyle(.tertiary); SessionStatusButton().fixedSize(horizontal: true, vertical: false) }
+                let tail = Self.tail(app: app, machine: machine, segment: segment)
                 if !tail.isEmpty { Text("· \(tail)").lineLimit(1).fixedSize(horizontal: true, vertical: false) }
             }
         }
@@ -52,13 +103,15 @@ struct MachineSegment: View {
 
     /// `mbp · tunnel up · Herdr sending: off`: the label, the reason (empty for a plain live session), what Conn may do there.
     private var words: String {
-        [segment.label, segment.reason, sendingWords].filter { !$0.isEmpty }.joined(separator: " \u{00b7} ")
+        [segment.label, segment.reason, Self.sendingWords(app: app, machine: machine, segment: segment)].filter { !$0.isEmpty }.joined(separator: " \u{00b7} ")
     }
 
-    /// For the first machine: the reason, then the sending state (the label and the session button come first).
-    private var tail: String { [segment.reason, sendingWords].filter { !$0.isEmpty }.joined(separator: " \u{00b7} ") }
+    /// For the first machine: the reason, then the sending state (the label comes first, and the session button when there is one).
+    @MainActor static func tail(app: AppModel, machine: Machine, segment: FleetSegment) -> String {
+        [segment.reason, sendingWords(app: app, machine: machine, segment: segment)].filter { !$0.isEmpty }.joined(separator: " \u{00b7} ")
+    }
 
-    private var sendingWords: String {
+    @MainActor private static func sendingWords(app: AppModel, machine: Machine, segment: FleetSegment) -> String {
         guard segment.level == .up || segment.level == .connecting else { return "" }
         return machine.sendingOn ? "Herdr sending: on" : "Herdr sending: off"
     }

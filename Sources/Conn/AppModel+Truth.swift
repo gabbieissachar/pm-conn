@@ -45,8 +45,11 @@ extension AppModel {
         return TranscriptID(harness: a.harness, sessionID: session)
     }
 
+    /// The agents whose session logs the clock looks at: the working ones of every session of this Mac, the ticked ones included (`transcriptID` leaves other computers out).
+    var agentsWithWatchedLogs: [Agent] { machines.flatMap { $0.shownSnapshot.agents }.filter { transcriptID(for: $0) != nil } }
+
     /// Have the clock look at the working agents' logs. It reads off the main thread; the rows show what it last saw.
-    private func lookAtTranscripts() { transcripts.look(at: Set(primarySnapshot.agents.compactMap { transcriptID(for: $0) })) }
+    private func lookAtTranscripts() { transcripts.look(at: Set(agentsWithWatchedLogs.compactMap { transcriptID(for: $0) })) }
 
     // MARK: seen finishes (L16)
 

@@ -173,10 +173,10 @@ extension ReaderModel {
     }
 
     var documentSource: ReaderDocumentSource? { source as? ReaderDocumentSource }
-    /// The files opened from a folder in the conversation on screen.
+    /// The files opened from a folder in the conversation on screen, filed with its machine: a far conversation and one of this Mac never share them.
     private var openedHere: [DocumentRef] {
-        get { entry.flatMap { documentWork.opened[$0.id] } ?? [] }
-        set { if let id = entry?.id { documentWork.opened[id] = newValue } }
+        get { entry.flatMap { documentWork.opened[$0.cacheKey] } ?? [] }
+        set { if let key = entry?.cacheKey { documentWork.opened[key] = newValue } }
     }
     public var hasDocumentsView: Bool { documentSource != nil }
     public var documentsOpen: Bool { documentsView.isOpen }
@@ -202,8 +202,11 @@ extension ReaderModel {
     }
 
     func noteMachines(_ fresh: [MachineStatus]) {
+        let firstLinked = !machines.contains { !$0.isSelf } && fresh.contains { !$0.isSelf }
         if machines != fresh { machines = fresh }
         bar?.machines = fresh
+        // The first linked machine the list names: its stars are read now, not at the marks' next beat.
+        if firstLinked { marks.refreshSoon() }
     }
 
     func rebuildDocumentList() {
@@ -482,14 +485,22 @@ extension ReaderModel {
 
     /// A path clicked in the conversation's text. For this Mac's conversations it opens in the Editor, as the page does inside Conn. A linked
     /// machine's conversation names that machine's files: its listed file opens in the view, and any other path opens nothing, for the same words
-    /// here name another file (the page draws no link for it).
+    /// here name another file (no link is drawn for it, `PathLinks`). With no conversation set and ready, the text still held can be another
+    /// machine's, so nothing opens.
     func openPath(inText path: String) {
-        guard let machine = entry?.machine else { onOpenFile?(path); return }
+        guard phase == .ready, let entry else { return }
+        guard let machine = entry.machine else { onOpenFile?(path); return }
         if let file = listedDocuments.first(where: { $0.doc.path == path && DocBrowse.machine(ofID: $0.id) == machine }) { showDocument(file.id) }
     }
 
     /// Whether the file is on this machine's disk.
     public func isLocal(_ file: DocumentRef) -> Bool { DocBrowse.machine(ofID: file.id) == nil }
+
+    /// A file's line in the view, led by its machine's name when it is not this Mac's: the header shows no machine there, and the same path can
+    /// name a file on both.
+    public func documentLine(_ file: DocumentRef, _ line: String) -> String {
+        DocBrowse.machine(ofID: file.id).map { FarRules.label(of: $0, in: machines) + " \u{00B7} " + line } ?? line
+    }
 
     /// Whether "Open in editor" is offered: a text file of this Mac, with an Editor to open it.
     public func canOpenInEditor(_ file: DocumentRef) -> Bool {
@@ -516,7 +527,7 @@ extension ReaderModel {
         documentController.copyText(toPasteboard: path)
     }
 
-    /// "Message about this file" is offered where the bar can take the pointer: not for another machine's conversation, whose files are not bound to their machine yet.
+    /// "Message about this file" is offered where the bar can take the pointer: not yet for another machine's conversation.
     public var canMessageAboutDocument: Bool { bar != nil && farMachine == nil }
 
     /// The page's "Message about this file": the message bar gets a pointer to the file, with the passage selected in it and its section.

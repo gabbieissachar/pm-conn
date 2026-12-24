@@ -222,6 +222,24 @@ private actor SlowUploader: PhotoUploading {
         #expect(bar.pendingCopies(turns: []).isEmpty, "the copy would be matched by a time after the first try")
     }
 
+    @Test func aReplyToAFarTurnCarriesItsPointerThroughTheSendAndItsRetry() async throws {
+        let sender = await answering([.noAnswer, Self.delivered])
+        let (bar, clock) = bar(sender)
+        #expect(bar.pointAtReply(turn: Turn(uid: "u1", at: 1_800_000_000, message: "Raise it?", reply: "The retry count is 3.", replyAt: 1_800_000_000)))
+        let pointer = try #require(bar.target?.pointer)
+        try await send(bar, clock, "make it 5")
+        var calls = await sender.farCalls
+        #expect(calls.count == 1 && calls.first?.machine == "sigma" && calls.first?.session == Self.sid)
+        #expect(!pointer.isEmpty && calls.first?.text.hasPrefix(pointer) == true && calls.first?.text.hasSuffix("make it 5") == true, "\(calls.first?.text ?? "none")")
+        // No answer: the words and the pointer are back, and Retry is the same send.
+        #expect(bar.text == "make it 5" && bar.target?.pointer == pointer && bar.canRetry)
+        try await retry(bar)
+        calls = await sender.farCalls
+        #expect(calls.count == 2 && calls.last?.sendID == calls.first?.sendID && calls.last?.text == calls.first?.text && calls.last?.machine == "sigma")
+        #expect(bar.text == "" && bar.target == nil)
+        #expect(await sender.calls.isEmpty, "nothing goes to this Mac's route")
+    }
+
     @Test func aRetryThatFailsPutsTheWordsBackAndStays() async throws {
         let sender = await answering([.noAnswer])
         let (bar, clock) = bar(sender)

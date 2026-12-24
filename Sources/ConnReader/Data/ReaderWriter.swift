@@ -120,12 +120,12 @@ public struct HTTPReaderWriter: ReaderWriter {
         c.user = nil; c.password = nil; c.query = nil; c.fragment = nil
         c.path = ReaderRoutePath.prefix + route
         guard let url = c.url else { throw ReaderWriteError.notSent("a bad address") }
-        let sendOrigin = !omitsOrigin
+        let sendOrigin = !omitsOrigin, machines = ReaderRoutePath.mergedLists.contains(route)
         let wait = timeout ?? self.timeout
         let reply: (data: Data, status: Int)
         do {
             reply = try await connection.exchange(limit: Self.responseLimit, isGuardRefusal: ReaderWriteRules.isGuardRefusal) { token in
-                var req = ReaderConnection.authorised(url, method: "POST", token: token)
+                var req = ReaderConnection.authorised(url, method: "POST", token: token, machines: machines)
                 if sendOrigin { req.setValue(origin, forHTTPHeaderField: "Origin") }
                 req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 req.setValue("application/json", forHTTPHeaderField: "Accept")

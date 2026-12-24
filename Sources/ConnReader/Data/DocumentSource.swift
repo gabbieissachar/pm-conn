@@ -52,8 +52,8 @@ extension HTTPReaderSource: ReaderDocumentSource {
                 var req = ReaderConnection.authorised(url, method: body == nil ? "GET" : "POST", token: token)
                 req.setValue("application/json", forHTTPHeaderField: "Accept")
                 // The pinned folders of linked machines go only to a caller that reads their `machine`. This list does, and a folder of another
-                // machine is browsed on that machine, never opened from this Mac's disk. No other request asks for another machine's files.
-                if case .pins = request { req.setValue("1", forHTTPHeaderField: "x-transcript-reader-machines") }
+                // machine is browsed on that machine, never opened from this Mac's disk.
+                if case .pins = request { req.setValue("1", forHTTPHeaderField: ReaderRoutePath.machinesHeader) }
                 if let body {
                     req.setValue(origin, forHTTPHeaderField: "Origin")
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")

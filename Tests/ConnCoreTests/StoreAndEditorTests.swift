@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import Combine
 @testable import ConnCore
 import FakeHerdrKit
 
@@ -90,6 +91,21 @@ import FakeHerdrKit
         #expect(waitUntil(8) { store.link == .live && store.snapshot.agents.count == 5 })
         #expect(store.reconnectCount >= 1)
         #expect((store.lastOutageSeconds ?? -1) >= 0)
+    }
+
+    /// A session with no socket is retried for as long as its store runs, and each publication of `link` redraws whatever watches the store.
+    @Test func aStoreThatStaysDownPublishesItsLinkOnce() throws {
+        let (server, endpoint) = try makeServer(agents: 1)
+        server.stop()
+        let store = HerdrStore(client: HerdrClient(endpoint: endpoint), queue: testQueue)
+        store.backoffInitial = 0.05; store.backoffMax = 0.05
+        var seen: [HerdrStore.Link] = []                                  // written on the store's queue once it runs, and read there
+        let watch = store.$link.sink { seen.append($0) }
+        store.start()
+        defer { store.stop(); watch.cancel() }
+        #expect(waitUntil { testQueue.sync { seen.count >= 2 } })
+        Thread.sleep(forTimeInterval: 0.5)                                // several more retries
+        #expect(testQueue.sync { seen } == [.connecting, .reconnecting("no socket for session \(endpoint.session)")])
     }
 
     @Test func aWedgedServerIsDetectedByTheHealthPing() throws {

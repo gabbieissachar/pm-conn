@@ -117,10 +117,11 @@ public struct FleetPresentation: Equatable, Sendable {
 
     // MARK: the SPACES list
 
-    /// The words at the end of the SPACES header: the number of spaces, and with two or more machines the number of machines.
-    public func spacesCount(workspaces: (MachineID) -> [Workspace]) -> String {
+    /// The words at the end of the SPACES header: the number of spaces, and with two or more machines the number of machines. `noun` is what they are counted as: with a session of
+    /// this Mac ticked in the chooser they are sessions, not computers.
+    public func spacesCount(workspaces: (MachineID) -> [Workspace], noun: String = "machines") -> String {
         let n = view.members.reduce(0) { $0 + workspaces($1.id).count }
-        return showsChrome ? "\(n) \u{00b7} \(view.members.count) machines" : "\(n)"
+        return showsChrome ? "\(n) \u{00b7} \(view.members.count) \(noun)" : "\(n)"
     }
 
     /// One group per machine, the first machine first. With one machine there are no groups (the list is drawn as it always was). A machine that is not up keeps its last spaces, dimmed.

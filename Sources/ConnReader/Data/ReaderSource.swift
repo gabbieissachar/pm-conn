@@ -136,7 +136,9 @@ public struct HTTPReaderSource: ReaderSource {
 
     public func object(noting path: String) async throws -> (data: Data, keptCopy: Bool) {
         guard ObjectPath.valid(path) else { throw ReaderSourceError.badPath(path) }
-        return try await connection.getNoting(try connection.absolute(path))
+        // Another machine's conversation is asked for as a caller that reads `machine`, so it lists its files, each with that machine in its
+        // id. The list and this Mac's own objects are not: the list asked that way would bring other machines' answer sheets.
+        return try await connection.getNoting(try connection.absolute(path), machines: ObjectPath.machine(of: path) != nil)
     }
 
     /// The reader's route for a conversation's step outputs (`GET /api/transcript-reader/steps?conv=<id>`, at the root of the server the lite

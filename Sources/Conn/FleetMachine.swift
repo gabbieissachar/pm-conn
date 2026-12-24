@@ -4,6 +4,7 @@
 // replaces, so this object reads them through closures instead of holding them. Every further machine owns its own: a store on its own endpoint (every agent of it carries the machine's id), a client
 // that starts with sending off, a permission watch, and, for a machine of another computer, the tunnel that reaches it (slice H1). No machine reaches into another's store.
 import SwiftUI
+import Combine
 import ConnCore
 
 @MainActor
@@ -11,6 +12,8 @@ final class Machine: ObservableObject, Identifiable {
     enum Kind {
         /// A Herdr session of this Mac, the one `AppModel` has always shown.
         case primary
+        /// A further Herdr session of this Mac, ticked in the chooser (`AppModel+LocalSessions.swift`).
+        case local
         /// A Herdr session of this Mac that a fixture launch serves on a stand-in.
         case standIn
         /// A Herdr session of another machine, through the tunnel of `RemoteMachineModel`.
@@ -19,12 +22,14 @@ final class Machine: ObservableObject, Identifiable {
 
     let id: MachineID
     let label: String
-    /// Its place in the machine list (0 is the first machine).
-    let order: Int
+    /// Its place in the machine list (0 is the first machine). It moves when a session is ticked or unticked.
+    var order: Int
     let kind: Kind
     /// The tunnel of a machine of another computer.
     let tunnel: RemoteMachineModel?
     let promptWatch: PermissionPromptWatch
+    /// What the app listens to of this machine; emptied when the machine is taken out of the fleet.
+    var subscriptions = Set<AnyCancellable>()
     /// The panes whose command waits on a macOS privacy dialog (`PrivacyPromptWatch`). Set on the first machine only: the log that says so is this Mac's.
     var macOSWaits: () -> Set<String> = { [] }
 

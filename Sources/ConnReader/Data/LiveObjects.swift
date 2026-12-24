@@ -336,8 +336,9 @@ public struct Turn: Equatable, Sendable {
     /// built from them, so neither is in the hash.
     public var delivered: [String] = []
     public var isRepeat = false
-    /// The linked machine the turn's conversation lives on, nil for this machine's own. A turn with one is read only: its text draws no button
-    /// and no file link, since each would act on this machine. Set where a listed conversation is read (`ReaderSource.conversation(of:)`).
+    /// The linked machine the turn's conversation lives on, nil for this machine's own. A turn with one draws only the buttons named for it
+    /// (`FarRules.turnButtons`) and links only the files of that machine it lists (`PathLinks`), since anything else would act on this machine.
+    /// Set where a listed conversation is read (`ReaderSource.conversation(of:)`).
     public var machine: String?
 
     /// The reply asks you something that is still open (the page's rule, `asks.js`: a needs-you verdict whose ask state is open or not given).
@@ -529,7 +530,9 @@ public struct LiveConversation: Equatable, Sendable {
     public enum DecodeError: Error, Equatable { case notAnObject }
 
     /// Decodes an object. A turn that does not decode is left out; a file that is not a conversation object throws. `machine` is the linked
-    /// machine the conversation lives on, from its list entry: the object does not say.
+    /// machine the conversation lives on, from its list entry: the object does not say. This is the one door another machine's object comes in
+    /// by, so it is cleaned here: it keeps only the files whose id carries that machine (any other would be opened as this Mac's), and none of
+    /// its answer sheet's fields, which this reader does not act on for another machine.
     public static func decode(_ data: Data, machine: String? = nil) throws -> LiveConversation {
         let o: Object
         do { o = try JSONDecoder().decode(Object.self, from: data) } catch { throw DecodeError.notAnObject }
@@ -540,6 +543,7 @@ public struct LiveConversation: Equatable, Sendable {
         for (key, l) in o.documents?.value ?? [:] {
             guard let d = l.value else { continue }
             let id = d.id?.value.isEmpty == false ? d.id!.value : key
+            if let machine, DocBrowse.machine(ofID: id) != machine { continue }
             docs[key] = DocumentRef(id: id, name: d.name?.value ?? "", path: d.path?.value ?? "", dir: d.dir?.value ?? "", mention: d.mention?.value ?? "", kind: d.kind?.value ?? "",
                                     size: max(0, d.size?.value ?? 0), mtime: d.mtime?.value ?? 0, why: d.why?.value ?? "")
         }
@@ -549,6 +553,7 @@ public struct LiveConversation: Equatable, Sendable {
             for (id, t) in l.tasks?.value ?? [:] { tasks[id] = Leader.Task(title: t.value?.title?.value ?? "", state: t.value?.state?.value ?? "", more: max(0, t.value?.more?.value ?? 0)) }
             leader = Leader(dir: l.dir?.value ?? "", board: l.board?.value ?? "", tasks: tasks)
         }
+        let own = machine == nil
         var turns: [Turn] = []
         turns.reserveCapacity(raw.count)
         for (i, l) in raw.enumerated() {
@@ -562,14 +567,14 @@ public struct LiveConversation: Equatable, Sendable {
             var turn = Turn(uid: (e.uid?.isEmpty == false ? e.uid! : "turn-\(from + i)"), who: e.label ?? "You", at: e.at, message: e.input ?? "", reply: e.reply ?? "",
                               replyAt: e.reply_at, notes: e.narration ?? [], steps: steps, tools: max(0, e.tools?.value ?? 0), replyWords: e.reply_words?.value, verdict: e.verdict?.value ?? "",
                               askState: e.ask_state ?? "", quietBy: e.quiet_by?.value ?? "", settledBy: e.settled_by?.value ?? "", answeredBelow: e.answered_below?.value ?? false,
-                              typedAsk: e.typed != nil, reminds: !(e.reminder_lines?.value ?? []).isEmpty, stopped: e.stopped?.value ?? false,
+                              typedAsk: own && e.typed != nil, reminds: !(e.reminder_lines?.value ?? []).isEmpty, stopped: e.stopped?.value ?? false,
                               source: e.source?.value ?? "", kind: e.kind?.value ?? "", absorbed: e.absorbed?.value ?? false, folded: e.folded?.value ?? false, repeated: e.`repeat`?.value ?? false, askLines: (e.ask_lines?.value ?? []).compactMap(\.value).filter { $0 >= 0 },
-                              sheet: e.sheet?.value ?? "",
-                              sheetCards: (e.sheet_cards?.value ?? []).compactMap { $0.value }.compactMap { c in
+                              sheet: own ? e.sheet?.value ?? "" : "",
+                              sheetCards: (own ? e.sheet_cards?.value ?? [] : []).compactMap { $0.value }.compactMap { c in
                                   guard let k = c.key?.value, !k.isEmpty else { return nil }
                                   return SheetCard(key: k, question: c.q?.value ?? "", recommended: c.rec?.value ?? "")
                               },
-                              sheetCount: max(0, e.sheet_count?.value ?? 0),
+                              sheetCount: own ? max(0, e.sheet_count?.value ?? 0) : 0,
                               keyLinks: (e.key_links?.value ?? [:]).compactMapValues { $0.value.isEmpty ? nil : $0.value },
                               tags: (e.tags?.value ?? []).compactMap { $0.value }.map { TaskTag(id: $0.id, title: leader?.tasks[$0.id]?.title ?? "", reasons: $0.reasons) },
                               tagRow: e.tag_row?.value ?? "", mark: e.mk?.value ?? "",

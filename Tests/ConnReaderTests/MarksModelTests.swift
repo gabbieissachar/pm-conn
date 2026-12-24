@@ -251,12 +251,12 @@ final class MarksProbe: MarksBackend, @unchecked Sendable {
     @Test func aPinsLabelIsSavedAsOneLineOfEightyCharacters() async throws {
         let r = try await rig()
         await r.marks.toggle(.pin, uid: uid(1), part: .reply)
-        let key = uid(1) + ":reply"
-        let ok = await r.marks.describe(key, "  A  label\nover two lines " + String(repeating: "x", count: 120))
+        let pin = try #require(r.marks.store.pins.first)
+        let ok = await r.marks.describe(pin, "  A  label\nover two lines " + String(repeating: "x", count: 120))
         #expect(ok)
         let d = r.marks.store.pins.first?.description ?? ""
         #expect(d.count <= 80 && d.hasPrefix("A label over two lines xxx") && !d.contains("\n"))
-        #expect(await r.marks.describe(key, ""))
+        #expect(await r.marks.describe(pin, ""))
         #expect(r.marks.store.pins.count == 1 && r.marks.store.pins.first?.description == nil)
     }
 
@@ -328,8 +328,9 @@ final class MarksProbe: MarksBackend, @unchecked Sendable {
         #expect(m.writer == nil && m.marks.backend == nil && !m.marks.canWrite)
         for kind in MarkKind.allCases { await m.marks.toggle(kind, uid: uid(2), part: .reply) }
         #expect(m.marks.notice?.text == MarksModel.writesOffText && m.marks.notice?.isError == true)
-        await m.marks.unpin("x:in"); await m.marks.done("x:reply"); await m.marks.clearQueue()
-        #expect(await m.marks.describe(uid(2) + ":reply", "x") == false && m.marks.store == MarksStore())
+        let pin = Mark(key: uid(2) + ":reply", conv: Self.conv, at: 1)
+        await m.marks.unpin(pin); await m.marks.done("x:reply"); await m.marks.clearQueue()
+        #expect(await m.marks.describe(pin, "x") == false && m.marks.store == MarksStore())
         #expect(MarksModel.writesOffText.hasPrefix("Writes are off"))
         // Clicking the button in the text does the same.
         let link = "conn-reader:turn?a=pin&v=reply"

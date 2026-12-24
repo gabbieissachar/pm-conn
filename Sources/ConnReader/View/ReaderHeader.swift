@@ -422,7 +422,8 @@ struct ConversationPicker: View {
     }
 }
 
-/// Stars or unstars the conversation on screen. Off, with the reason in its help text, while the writes setting is off.
+/// Stars or unstars the conversation on screen. Off, with the reason in its help text, while the writes setting is off. A far conversation's star
+/// that its machine cannot take now stays pressable, as the page's: the press says why, and so does the help text.
 struct StarButton: View {
     @ObservedObject var model: ReaderModel
 
@@ -432,7 +433,7 @@ struct StarButton: View {
         }
         .buttonStyle(.borderless)
         .disabled(!model.canStar)
-        .help(model.starDisabledReason ?? (model.isStarred ? "Unstar this session: it leaves the Starred group at the top of the picker" : "Star this session: keep it at the top of the picker"))
+        .help(model.starDisabledReason ?? model.starRefusal ?? (model.isStarred ? "Unstar this session: it leaves the Starred group at the top of the picker" : "Star this session: keep it at the top of the picker"))
         .accessibilityIdentifier("native-reader-star")
     }
 }

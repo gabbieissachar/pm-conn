@@ -60,10 +60,10 @@ struct DocumentPane: View {
 
     private func meta(_ file: DocumentRef) -> some View {
         let framed = ["html", "image"].contains(DocBrowse.kind(of: file))
-        let line = DocBrowse.metaLine(dir: file.dir, name: file.name, changed: framed ? "" : TurnTextMaker.when(file.mtime))
+        let line = model.documentLine(file, DocBrowse.metaLine(dir: file.dir, name: file.name, changed: framed ? "" : TurnTextMaker.when(file.mtime)))
         return Text(verbatim: line).font(DocumentsStyle.line).foregroundStyle(DocumentsStyle.muted).lineLimit(2).truncationMode(.head)
             .textSelection(.enabled)
-            .help("\(file.dir)/\(file.name)")
+            .help(model.documentLine(file, "\(file.dir)/\(file.name)"))
             .padding(.horizontal, 12).padding(.bottom, 4)
             .accessibilityIdentifier("native-reader-docs-meta")
     }
@@ -84,7 +84,9 @@ struct DocumentPane: View {
             PictureView(address: address, data: data, canOpenAlone: model.canOpenAlone(file), reload: model.reloadDocument, openAlone: model.openAlone).id(file.id)
         case .page:
             VStack(alignment: .leading, spacing: 8) {
-                DocumentsLine(words: "An HTML page is not shown here yet.")
+                // Another machine's page cannot be opened alone from here: the web reader shows it.
+                DocumentsLine(words: DocBrowse.machine(ofID: file.id).map { "An HTML page of \(FarRules.label(of: $0, in: model.machines)) is not shown here. Open it from the web reader page." }
+                              ?? "An HTML page is not shown here yet.")
                 if model.canOpenAlone(file) {
                     DocumentsPill("Open alone", help: "The file by itself, in the browser", id: "native-reader-docs-alone") { model.openAlone() }.padding(.horizontal, 12)
                 }

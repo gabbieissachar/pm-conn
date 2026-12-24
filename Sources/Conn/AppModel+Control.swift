@@ -184,14 +184,18 @@ extension AppModel {
         }
     }
 
+    /// Whether every machine a restored receipt can be about is being read. A session ticked in the chooser is left out: receipts are kept for the session shown only, and a ticked
+    /// session that stays stopped would hold their check back for good.
+    private var controlMachinesLive: Bool { machines.allSatisfy { $0.kind == .local || $0.isLive } }
+
     /// Every machine's agents as their rows show them, a machine that is down included (its last snapshot), so a receipt of a dropped machine says "not reachable" and not "gone".
     private var controlAgents: [Agent] { fleet.members.flatMap { $0.snapshot.agents } }
 
     /// Herdr's state, as the sidebar shows it, reaches the ledger: that is how a pending control resolves.
     func controlObserve() {
         var l = controls
-        // Every machine's agents: a control can be sent to any machine. The restore check of an earlier run's receipts waits until every machine is being read.
-        l.observe(controlAgents, now: Date(), isLive: machines.allSatisfy(\.isLive))
+        // Every machine's agents: a control can be sent to any machine. The restore check of an earlier run's receipts waits for `controlMachinesLive`.
+        l.observe(controlAgents, now: Date(), isLive: controlMachinesLive)
         if l != controls { controls = l }
         if controls.hasPending { startControlClock() }
         dropStaleStopQuestions()
@@ -205,7 +209,7 @@ extension AppModel {
                 guard let self = self else { t.invalidate(); return }
                 var l = self.controls
                 let now = Date()
-                l.observe(self.controlAgents, now: now, isLive: self.machines.allSatisfy(\.isLive))
+                l.observe(self.controlAgents, now: now, isLive: self.controlMachinesLive)
                 l.advance(now: now, down: Set(self.machines.filter { !$0.isLive }.map(\.id)))
                 if l != self.controls { self.controls = l }
                 if !self.controls.hasPending { t.invalidate(); self.controlTimer = nil }

@@ -1,7 +1,7 @@
-// What the reader says about another machine's conversation (multi-machine slices X1 and X2): its machine's name, whether that machine answers, and
-// why what would act on it is off. The message bar sends to it (`MessageBarModel`); the star, the marks and the answer sheet do not act on it yet.
-// The words for a machine, its state and why it cannot take a Send follow the page's `prototype/machines.js` and `renderDock`, with "this page"
-// said as "this reader". Pure functions of the index's `machines` block and the list's entry, so the unit tests run them without a view.
+// What the reader says about another machine's conversation (multi-machine slices X1 and X2): its machine's name, whether that machine answers, why
+// what would act on it is off, and which turn buttons it has. The message bar sends to it (`MessageBarModel`); the star and the marks change what that
+// machine keeps (`MarksModel`, `toggleStar`); the answer sheet does not act on it yet. The words for a machine, its state and why it cannot take a
+// change or a Send follow the page's `prototype/machines.js` and `renderDock`, with "this page" said as "this reader". Pure functions of the index's `machines` block and the list's entry, so the unit tests run them without a view.
 // Foundation only: macOS and iOS.
 import Foundation
 
@@ -81,10 +81,19 @@ public enum FarRules {
         return "The answer sheet of a conversation on \(label(of: machine, in: machines)) is sent from the web reader page."
     }
 
-    /// Why the star is off.
-    public static func starReason(_ machine: String, in machines: [MachineStatus]) -> String {
-        "\(label(of: machine, in: machines)) keeps the stars of its own conversations. Change them on the web reader page."
+    /// Why a star, a pin or a hidden part kept on `machine` cannot change now (the page's `keptReason`), or nil: what this Mac keeps (`machine` nil)
+    /// always can. `what` is "a star", "a pin" or "what is hidden"; `cap` is what that node must be able to keep. Nothing is queued for later.
+    public static func keptReason(_ machine: String?, _ what: String, cap: String = "kept", in machines: [MachineStatus], timeZone: TimeZone = .current) -> String? {
+        guard let machine else { return nil }
+        let name = label(of: machine, in: machines)
+        guard let m = status(of: machine, in: machines), m.status != .needsUpdate else { return "\(name) needs an update before \(what) can change there." }
+        if m.status != .up { return "\(name) is not reachable\(since(m, timeZone: timeZone)), so \(what) cannot change now." }
+        return can(cap, machine, in: machines) ? nil : "\(name)'s copy of the node is older than this one and cannot keep \(what) yet: copy it again."
     }
+
+    /// The buttons a turn of another machine may carry: its Pin and Hide are kept on that machine, the queue on this Mac, and Reply only writes
+    /// into the bar. Every other button acts on this Mac, so one added later stays off such a turn until it is named here.
+    static let turnButtons = Set(MarkButtons.names + ["reply"])
 
     /// The header chip's tooltip.
     public static func chipHelp(_ machine: String, in machines: [MachineStatus], timeZone: TimeZone = .current) -> String {

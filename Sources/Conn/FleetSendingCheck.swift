@@ -11,7 +11,7 @@ import ConnCore
 
 @MainActor
 enum FleetSendingCheck {
-    private static func typed(_ machine: Machine, _ pane: String) -> [String] {
+    static func typed(_ machine: Machine, _ pane: String) -> [String] {
         guard let sock = UnixLineSocket(path: machine.endpoint.socketPath) else { return ["<no socket>"] }
         defer { sock.close() }
         guard sock.writeLine(["id": "sending-check", "method": "fake.dump", "params": ["pane_id": pane]]), let reply = sock.readJSON(timeout: 5),

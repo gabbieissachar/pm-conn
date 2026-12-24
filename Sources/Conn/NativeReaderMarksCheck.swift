@@ -151,7 +151,9 @@ enum NativeReaderMarksCheck {
 
         // 5. A pin's label is one line of at most 80 characters.
         let key = MarksStore.key(uid(5), .reply)
-        let saved80 = await marks.describe(key, "  A label\nover two lines " + String(repeating: "x", count: 120))
+        let fifth = marks.store.pins.first { $0.key == key }
+        var saved80 = false
+        if let fifth { saved80 = await marks.describe(fifth, "  A label\nover two lines " + String(repeating: "x", count: 120)) }
         let label = marks.store.pins.first { $0.key == key }?.description ?? ""
         report("native reader marks: a pin's description is cut to one line of 80 characters", saved80 && label.count == 80 && !label.contains("\n") && label.hasPrefix("A label over two lines"), "length=\(label.count)")
 

@@ -30,6 +30,33 @@ struct TurnText {
     var opened = false
 }
 
+/// Which absolute paths in a turn's words are links (`FileRefs`). Another machine's turn names that machine's files, so a link there is only
+/// for a file it lists itself: the same words can name another file on this Mac.
+enum PathLinks: Equatable {
+    /// Any: a conversation of this Mac.
+    case every
+    /// None: a file shown as a document (the page links none there).
+    case off
+    /// These and no others.
+    case only(Set<String>)
+
+    func links(_ path: String) -> Bool {
+        switch self {
+        case .every: return true
+        case .off: return false
+        case .only(let listed): return listed.contains(path)
+        }
+    }
+
+    /// A turn's own: this Mac's links any path; a far one the files of its machine it lists under the message and the reply, but no HTML page,
+    /// which the reader does not show from another machine.
+    static func of(_ t: Turn) -> PathLinks {
+        guard let machine = t.machine else { return .every }
+        let listed = (t.documents + t.inputDocuments).filter { DocBrowse.machine(ofID: $0.id) == machine && DocBrowse.kind(of: $0) != "html" }
+        return .only(Set(listed.map(\.path).filter { !$0.isEmpty }))
+    }
+}
+
 struct TurnTextBuilder {
     var out: TurnText
     private var styleIndex: [StyleKey: UInt16] = [:]
@@ -37,9 +64,8 @@ struct TurnTextBuilder {
     /// whether the blocks being drawn are the reply's, where the words of another session and of a key are links.
     var keyLinks: [String: String] = [:]
     var reply = false
-    /// Whether an absolute path in the words is a link. Not in a file shown as a document (the page links none there), and not in another machine's
-    /// turn: the file may be another machine's, and the link would open the one at that path here.
-    var paths = true
+    /// Which absolute paths in the words are links.
+    var paths = PathLinks.every
     /// What `add` does with what it is given: nothing for a hidden part, a quieter colour for one on show (slice C3, `TurnText+Marks.swift`).
     var gate = PartGate()
     /// The decoration of the block being drawn (a quote): every run added carries it (slice Q8).
@@ -181,9 +207,10 @@ public enum TurnTextMaker {
     /// (a file chip is a link on the iPhone too) raised it to `l2c-7` as well and added `+q10`; where the two met it became `l2c-8`. Parity slice Q8
     /// (folds, steps, code, quotes, lists and pictures) added `+q8` and raised it to `l2c-9`, since a turn cached at `l2c-8` has none of its look. Q6 (the page's
     /// wake-up rows and divider lines) also raised it to `l2c-9`, with `+q6`, and Q3b (the header line's runs carry their role for the layout that follows the width)
-    /// also raised it to `l2c-9`, with `+q3b`; where those met the number stayed `l2c-9` and every id is kept.
+    /// also raised it to `l2c-9`, with `+q3b`; where those met the number stayed `l2c-9` and every id is kept. A far turn's buttons and file links
+    /// (multi-machine slice X2, part C) added `+x2c`: a far turn cached before it has neither.
     /// Q9 (the Sheet button) added `+q9`; where it met those the number stayed `l2c-9`.
-    public static let version = "l2c-9+c5+d1+c3+q2+q3+q10+q8+q6+q3b+q9"
+    public static let version = "l2c-9+c5+d1+c3+q2+q3+q10+q8+q6+q3b+q9+x2c"
 
     static let body = FontKey(size: PageTokens.Size.body)
     /// The line of small type under and between the page's parts: the time, the Reply line, a fold's line end (the page's `.who`, 12).
@@ -253,12 +280,12 @@ public enum TurnTextMaker {
             if i.code { f = FontKey(size: PageTokens.Size.code, mono: true) } else { f.bold = f.bold || i.bold; f.italic = i.italic }
             if i.link == nil {
                 // An absolute path to a markdown file opens in the Editor (the page's rule: `FileRefs`).
-                if b.paths, i.code, let path = FileRefs.whole(i.text) {
+                if i.code, let path = FileRefs.whole(i.text), b.paths.links(path) {
                     b.add(i.text, StyleKey(font: f, color: .accent, para: para, codeBack: true, strike: i.strike), link: ReaderAction.file(path).link)
                     continue
                 }
-                if b.paths, !i.code {
-                    let found = FileRefs.scan(i.text)
+                if b.paths != .off, !i.code {
+                    let found = FileRefs.scan(i.text).filter { b.paths.links($0.path) }
                     if !found.isEmpty {
                         let ns = i.text as NSString
                         var at = 0
@@ -569,10 +596,10 @@ public enum TurnTextMaker {
 
     /// `make`, and where each part of the turn sits in its text (the message, the reply, each of the agent's messages, each run of steps), for the search's marks.
     static func makeParts(_ t: Turn, blocks parsed: [Block]? = nil, open: Set<String> = [], buttons offered: [TurnButton] = TurnButtons.all) -> (text: TurnText, spans: [PartSpan]) {
-        // Another machine's turn is read only, whatever the caller offers: every button here acts on this machine's marks, bar and sheets.
-        let buttons = t.machine == nil ? offered : []
+        // Another machine's turn takes only the buttons named for one, whatever the caller offers: every other button acts on this Mac.
+        let buttons = t.machine == nil ? offered : offered.filter { FarRules.turnButtons.contains($0.name) }
         var b = TurnTextBuilder(uid: t.uid, hash: t.hash)
-        b.paths = t.machine == nil
+        b.paths = PathLinks.of(t)
         b.out.opened = !open.isEmpty
         // A wake-up, a repeated doorbell and a change of session are not a message in a bubble: the page draws a row, a line or a divider (slice Q6, `TurnText+Q6.swift`).
         // Hiding the reply leaves the line and takes the card away, so only a message and a reply that are both gone make a turn of the one thin line.

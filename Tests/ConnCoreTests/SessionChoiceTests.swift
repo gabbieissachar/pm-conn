@@ -202,6 +202,63 @@ import FakeHerdrKit
         #expect(SessionMemory.load(from: d).count == SessionMemory.limit)
     }
 
+    // MARK: several sessions at once
+
+    @Test func aSavedListOfOneNameLoadsNothingBesideTheSessionShown() {
+        // The single-session behaviour, the renamed session included: the saved name is gone and another one opens, so nothing of the old name stays in the window.
+        #expect(LoadedSessions.atLaunch(remembered: ["work"], shown: "work") == [])
+        #expect(LoadedSessions.atLaunch(remembered: ["old"], shown: "work") == [])
+        #expect(LoadedSessions.atLaunch(remembered: [], shown: "work") == [])
+    }
+
+    @Test func theNamesAfterTheFirstAreTheTickedOnes() {
+        #expect(LoadedSessions.atLaunch(remembered: ["main", "work", "lab"], shown: "main") == ["work", "lab"])
+        // The shown session is gone: a ticked one is shown in its place and is not loaded twice; the gone one is not loaded.
+        #expect(LoadedSessions.atLaunch(remembered: ["main", "work", "lab"], shown: "work") == ["lab"])
+        // `--session` names a session that was not saved.
+        #expect(LoadedSessions.atLaunch(remembered: ["main", "work"], shown: "other") == ["work"])
+        #expect(LoadedSessions.atLaunch(remembered: ["main", "-h", "work", "work"], shown: "main") == ["work"])
+    }
+
+    @Test func pickingATickedSessionSwapsItWithTheShownOne() {
+        #expect(LoadedSessions.afterPick("work", shown: "main", ticked: ["work", "lab"]) == ["main", "lab"])
+        #expect(LoadedSessions.afterPick("lab", shown: "main", ticked: ["work", "lab"]) == ["work", "main"])
+        // Nothing was shown (Conn was asking): the picked one leaves the ticks.
+        #expect(LoadedSessions.afterPick("work", shown: nil, ticked: ["work", "lab"]) == ["lab"])
+    }
+
+    @Test func pickingAnUntickedSessionReplacesTheShownOneAndKeepsTheTicks() {
+        #expect(LoadedSessions.afterPick("new", shown: "main", ticked: ["work"]) == ["work"])
+        #expect(LoadedSessions.afterPick("new", shown: "main", ticked: []) == [])
+        #expect(LoadedSessions.afterPick("new", shown: nil, ticked: ["work"]) == ["work"])
+    }
+
+    @Test func aTickedSessionHerdrNoLongerListsStillHasARow() {
+        let listed = [HerdrSessionInfo(name: "main", running: true), HerdrSessionInfo(name: "work", running: false)]
+        #expect(LoadedSessions.rows(listed: listed, ticked: ["work"]) == listed)
+        #expect(LoadedSessions.rows(listed: listed, ticked: ["gone"]) == listed + [HerdrSessionInfo(name: "gone", running: false)])
+        #expect(LoadedSessions.rows(listed: listed, ticked: []) == listed)
+    }
+
+    @Test func namesPastTheLimitAreHandedBackNotDroppedUnsaid() {
+        #expect(LoadedSessions.fitting(["a", "b", "c"], limit: 2).loaded == ["a", "b"])
+        #expect(LoadedSessions.fitting(["a", "b", "c"], limit: 2).leftOut == ["c"])
+        #expect(LoadedSessions.fitting(["a"], limit: 7).loaded == ["a"])
+        #expect(LoadedSessions.fitting(["a"], limit: 7).leftOut == [])
+        #expect(LoadedSessions.fitting(["a"], limit: -1).loaded == [])
+        #expect(LoadedSessions.fitting(["a"], limit: -1).leftOut == ["a"])
+    }
+
+    @Test func tickBoxesShowOnlyWhenThereIsSomethingToTick() {
+        let one = [HerdrSessionInfo(name: "main", running: true), HerdrSessionInfo(name: "idle", running: false)]
+        let two = one + [HerdrSessionInfo(name: "work", running: true)]
+        #expect(!LoadedSessions.offersTicks(listed: one, ticked: []))
+        #expect(LoadedSessions.offersTicks(listed: two, ticked: []))
+        #expect(LoadedSessions.offersTicks(listed: one, ticked: ["gone"]))
+        // A name Conn cannot hand to Herdr is not a second choice.
+        #expect(!LoadedSessions.offersTicks(listed: one + [HerdrSessionInfo(name: "-h", running: true)], ticked: []))
+    }
+
     // MARK: running Herdr's list
 
     /// A stand-in `herdr` that is a shell script in a scratch folder (made-up content, nothing credential-shaped).

@@ -450,6 +450,8 @@ final class AppModel: ObservableObject {
         remote?.start()
         if config.session != nil || remote != nil { store.start() }
         startFleet()
+        // The sessions ticked beside it (slice H3d). A launch with no `--session` loads them when the launch rule has picked one.
+        if config.session != nil && remote == nil { setTickedSessions(LoadedSessions.atLaunch(remembered: SessionMemory.load(from: Self.defaults, key: sessionMemoryKey), shown: endpoint.session)) }
         openAsks.start { [weak self] in self.map { $0.windowVisible && $0.attentive } ?? false }
         // The screens of working and idle Claude agents are read for a permission prompt Herdr did not report (CONN_PROMPT_WATCH=off stops it).
         if env["CONN_PROMPT_WATCH"] != "off" {
@@ -546,10 +548,10 @@ final class AppModel: ObservableObject {
     /// Let go of the Herdr session: stop its store, and clear everything tied to its pane ids (the selection, the recents, the histories, the control receipts, the client-focus
     /// state). A session's pane ids mean nothing in another, so none of it may outlive the session. A message still held for a pane is put back in the box rather than delivered
     /// to the same pane id of another session: it goes back in front of whatever was typed since, and the answer says so. What is left is the state of a launch that has no session
-    /// yet: an endpoint with no name and a store that is not running. The Herdr client pane is the caller's to move or stop.
+    /// yet: an endpoint with no name and a store that is not running. The Herdr client pane is the caller's to move or stop. The sessions ticked beside it are unloaded too, but for
+    /// `keeping`, which a switch hands over so that their machines go on unbroken.
     @discardableResult
-    func letGoOfSession() -> Bool {
-        store.stop()
+    func letGoOfSession(keeping: [String] = []) -> Bool {
         heldTimer?.invalidate(); heldTimer = nil
         var restoredHeld = false
         if let h = held, h.phase == .held {
@@ -557,6 +559,8 @@ final class AppModel: ObservableObject {
             restoredHeld = true
         }
         held = nil
+        setTickedSessions(tickedSessions.filter(keeping.contains))      // after the held message is taken back, so that the switch can say so
+        store.stop()
         controls.forget(machine: primaryMachineID)
         herdrNavTask?.cancel(); herdrNavTask = nil
         herdrNavigating = false; herdrNavEndedAt = nil; herdrHighlightBeforeNav = nil
@@ -578,6 +582,25 @@ final class AppModel: ObservableObject {
         return restoredHeld
     }
 
+    /// A machine is leaving the fleet (a session unticked, slice H3d): nothing kept under its id may outlive it, because a session ticked later can be given the same id and holds the same
+    /// pane ids. Its control receipts go, a message still held for one of its panes goes back in the compose box, and a question still open about it is taken away.
+    func forgetMachine(_ id: MachineID) {
+        controls.forget(machine: id)
+        if let h = held, h.agent.machine == id, h.phase == .held {
+            heldTimer?.invalidate(); heldTimer = nil
+            compose = compose.isEmpty ? h.text : h.text + " " + compose
+            held = nil
+            toast("The message you were sending is back in the box")
+        }
+        if pendingStop?.id.machine == id { cancelStop() }
+        if menuStopConfirming?.machine == id { cancelMenuStop() }
+        if confirmSendingTo == id { confirmSendingTo = nil }
+        if selectedRef?.machine == id { selectedRef = nil; selectedWorkspaceID = nil }
+        if compareRef?.machine == id { compareRef = nil }
+        if askPane?.machine == id { askPane = nil }
+        recents.removeAll { $0.machine == id }
+    }
+
     /// This Mac's panes, for the memory line and the macOS prompt mark, which both look up a pane's processes here: none when the first machine's Herdr is on another machine.
     private func localAgentPanes() -> [(id: String, name: String)] { endpoint.isRemote ? [] : primarySnapshot.agents.map { ($0.pane, $0.name) } }
 
@@ -597,12 +620,17 @@ final class AppModel: ObservableObject {
 
     /// Point everything that belongs to one Herdr session at `name`: the store and its subscriptions, the client, the pane sources, the permission-prompt watch, the asks, and the Herdr
     /// client pane when it is running (`letGoOfSession` clears what was tied to the old one). Sending goes back to what the launch allowed (`--write`), plus the remembered choice when it
-    /// was given for this very session, so a switch never carries "sending on" to a session the person did not turn it on for. `remember` saves `[name]` (`SessionMemory`): only a person's own pick does. Returns whether a held message was put back
-    /// in the compose box.
+    /// was given for this very session, so a switch never carries "sending on" to a session the person did not turn it on for. `remember` saves `name` and the sessions ticked beside it
+    /// (`SessionMemory`): only a person's own pick does (and a tick). Returns whether a held message was put back in the compose box.
     @discardableResult
     func connectSession(_ name: String, remember: Bool) -> Bool {
         let clientWasRunning = fallback.running
-        let restoredHeld = letGoOfSession()
+        // What is loaded beside it (slice H3d): a person's pick swaps or replaces the session shown, the launch rule reads the saved list.
+        let shown: String? = sessionPhase == .connected ? endpoint.session : nil
+        let saved = SessionMemory.load(from: Self.defaults, key: sessionMemoryKey)
+        let ticked = remember ? LoadedSessions.afterPick(name, shown: shown, ticked: shown == nil ? Array(saved.dropFirst()) : tickedSessions)
+            : LoadedSessions.atLaunch(remembered: saved, shown: name)
+        let restoredHeld = letGoOfSession(keeping: ticked)
         let ep = config.endpoint(forSession: name)
         endpoint = ep
         client = HerdrClient(endpoint: ep, writePolicy: launchPolicy)
@@ -616,8 +644,9 @@ final class AppModel: ObservableObject {
         sessionPhase = .connected
         sessionChooserShown = false
         store.start()
+        setTickedSessions(ticked)       // after the new endpoint, so the session shown is never loaded twice
         probeCompatibility()
-        if remember { SessionMemory.save([name], to: Self.defaults, key: sessionMemoryKey) }
+        if remember { rememberSessions(shown: name) }
         // The Herdr client pane follows: one that was running moves to the new session, and a launch that had none to attach to attaches now. A switch never starts a client that was not running.
         if clientWasRunning {
             fallback.stop(then: { [weak self] in self?.attachHerdrClient() })
@@ -826,7 +855,8 @@ final class AppModel: ObservableObject {
             mode = .herdr
             highlight(ref, pin: pin)
             if hasNoClientView {
-                toast("\(machineLabel(a.machine)) is not in the Herdr client view, which shows \(machineLabel(primaryMachineID)) only", detail: "Turn on the Agent view to read its agents here")
+                let shows = target.kind == .local ? "session \(endpoint.session)" : machineLabel(primaryMachineID)     // a ticked session of this Mac is not another machine
+                toast("\(machineLabel(a.machine)) is not in the Herdr client view, which shows \(shows) only", detail: "Turn on the Agent view to read its agents here")
             }
         case .moveHerdrClient:
             ext.leaveCentre()

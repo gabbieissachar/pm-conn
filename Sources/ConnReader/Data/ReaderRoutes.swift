@@ -13,6 +13,17 @@ public protocol ReaderRouteSource: ReaderSource {
 enum ReaderRoutePath {
     static let prefix = "/api/transcript-reader/"
 
+    /// The header that says the caller reads the `machine` on what it is given, so the reader hands it another machine's marks and files.
+    static let machinesHeader = "x-transcript-reader-machines"
+    /// The lists that hold other machines' items for such a caller (`api.js` `mergedKept`). Their reads and their changes both send the header: a
+    /// change of this Mac's own answered without it would list none of the others'.
+    static let mergedLists: Set<String> = ["pins", "stars", "hidden"]
+
+    /// Whether a GET of `path` is a read of one of those lists.
+    static func readsMachines(_ path: String) -> Bool {
+        path.hasPrefix(prefix) && mergedLists.contains(String(path.dropFirst(prefix.count).prefix { $0 != "?" }))
+    }
+
     /// The address of a route under the server, or nil when the path is not a plain route of the reader: it must start with the reader's prefix,
     /// name its route with plain characters, hold no `..`, no empty segment, no scheme or host and no fragment, and carry a query made of plain
     /// characters only. The scheme, host and port are those of `base`, whatever the string says.
@@ -39,6 +50,6 @@ enum ReaderRoutePath {
 extension HTTPReaderSource: ReaderRouteSource {
     public func route(_ path: String) async throws -> Data {
         guard let url = ReaderRoutePath.url(path, on: connection.base) else { throw ReaderSourceError.badPath(path) }
-        return try await connection.get(url)
+        return try await connection.getNoting(url, machines: ReaderRoutePath.readsMachines(path)).data
     }
 }

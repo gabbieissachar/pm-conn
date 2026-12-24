@@ -28,6 +28,14 @@ public final class FixtureDocuments: @unchecked Sendable {
         return (listed + extra).sorted { $0.path < $1.path }
     }()
 
+    /// The far conversation's files (`FakeReaderData.farDocuments`): asked by their ids, which carry their machine, and in no folder of this tree.
+    private static let farFiles: [File] = FakeReaderData.farDocuments().values.compactMap { record -> File? in
+        guard let id = record["id"] as? String, let path = record["path"] as? String else { return nil }
+        return File(id: id, path: path, kind: record["kind"] as? String ?? "md", size: record["size"] as? Int ?? 1024, mtime: record["mtime"] as? Double ?? when)
+    }
+
+    private static func listed(_ id: String) -> File? { files.first { $0.id == id } ?? farFiles.first { $0.id == id } }
+
     /// Every folder of the tree, the root among them.
     private static let folders: Set<String> = {
         var out: Set<String> = [root]
@@ -84,17 +92,17 @@ public final class FixtureDocuments: @unchecked Sendable {
     public func reply(to request: DocumentRequest) -> Data {
         switch request {
         case .markdown(let id):
-            guard let file = Self.files.first(where: { $0.id == id && $0.kind == "md" }) else { return Self.refusal("gone", "That file is gone.") }
+            guard let file = Self.listed(id), file.kind == "md" else { return Self.refusal("gone", "That file is gone.") }
             return Self.reply(["text": Self.markdown(file), "size": file.size, "mtime": file.mtime])
         case .sourceText(let id):
-            guard let file = Self.files.first(where: { $0.id == id }) else { return Self.refusal("not_listed", "That file is not one this page lists.") }
+            guard let file = Self.listed(id) else { return Self.refusal("not_listed", "That file is not one this page lists.") }
             if file.kind == "secret" { return Self.reply(["kind": "note", "why": "secret", "size": file.size, "mtime": file.mtime]) }
             if file.path == Self.huge { return Self.reply(["kind": "note", "why": "big", "size": file.size, "limit": 2_097_152, "mtime": file.mtime]) }
             if file.kind == "note" { return Self.reply(["kind": "note", "why": "binary", "size": file.size, "mtime": file.mtime]) }
             let source = Self.source(file)
             return Self.reply(["kind": source.kind, "text": source.text, "lang": source.lang, "label": source.label, "size": file.size, "mtime": file.mtime])
         case .picture(let id):
-            guard let file = Self.files.first(where: { $0.id == id && $0.kind == "image" }) else { return Self.refusal("gone", "That file is gone.") }
+            guard let file = Self.listed(id), file.kind == "image" else { return Self.refusal("gone", "That file is gone.") }
             return Self.reply(["url": "/api/transcript-reader/html/fixtureFixtureFix/" + Self.name(file.path), "name": Self.name(file.path), "size": Self.picture.count, "mtime": file.mtime])
         case .openFile(let path, _):
             guard let file = Self.files.first(where: { $0.path == path }) else { return Self.refusal("gone", "That file is gone.") }
