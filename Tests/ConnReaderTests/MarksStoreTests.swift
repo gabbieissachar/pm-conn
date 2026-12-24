@@ -197,4 +197,26 @@ final class MarksTestClock: @unchecked Sendable {
         let restore = MarksStore.queueRestoreBody(conv: "c", ids: ["c"], items: [QueueItem(key: "k:reply", at: 1, queued: 2)])
         #expect(restore as NSDictionary == ["op": "restore", "conv": "c", "ids": ["c"], "items": [["key": "k:reply", "at": 1, "queued": 2]]] as NSDictionary)
     }
+
+    // MARK: Marks of another machine
+
+    @Test func aChangeOfAFarConversationNamesItsMachineAndTheQueueStaysHere() {
+        #expect(MarksStore.pinBody(key: "k:in", conv: "c", at: 5, machine: "sigma") as NSDictionary == ["op": "pin", "key": "k:in", "conv": "c", "at": 5, "machine": "sigma"] as NSDictionary)
+        #expect(MarksStore.describeBody(key: "k", description: "a", machine: "sigma") as NSDictionary == ["op": "describe", "key": "k", "description": "a", "machine": "sigma"] as NSDictionary)
+        #expect(MarksStore.unpinBody(key: "k", machine: "sigma") as NSDictionary == ["op": "unpin", "key": "k", "machine": "sigma"] as NSDictionary)
+        #expect(MarksStore.hideBody(key: "k", conv: "c", at: 5, machine: "sigma") as NSDictionary == ["op": "hide", "key": "k", "conv": "c", "at": 5, "machine": "sigma"] as NSDictionary)
+        #expect(MarksStore.unhideBody(key: "k", machine: "sigma") as NSDictionary == ["op": "unhide", "key": "k", "machine": "sigma"] as NSDictionary)
+        #expect(MarkKind.pin.keptOn("sigma") == "sigma" && MarkKind.hide.keptOn("sigma") == "sigma" && MarkKind.queue.keptOn("sigma") == nil)
+        #expect(MarkKind.allCases.allSatisfy { $0.keptOn(nil) == nil })
+    }
+
+    @Test func aMarkSaysWhichMachineKeepsIt() {
+        let item: [String: Any] = ["key": Self.a + ":reply", "conv": "c", "at": 5, "pinned": 6]
+        var far = item; far["machine"] = "sigma"
+        var odd = item; odd["machine"] = "../x"
+        var wrong = item; wrong["machine"] = 7
+        let answer = MarksStore.answer(.pin, data(["status": "ok", "rev": 1, "pins": [item, far, odd, wrong]]))
+        #expect(answer == .marks(rev: 1, [Mark(key: Self.a + ":reply", conv: "c", at: 5, stamp: 6), Mark(key: Self.a + ":reply", conv: "c", at: 5, stamp: 6, machine: "sigma")]),
+                "an item that names no real machine is left out, not taken for this Mac's")
+    }
 }

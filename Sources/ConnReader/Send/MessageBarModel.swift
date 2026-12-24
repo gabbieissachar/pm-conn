@@ -100,13 +100,14 @@ public struct BarNotice: Equatable, Sendable {
     /// Why a second message of a conversation does not leave: a press here, and the answer sheet's Send.
     static let anotherOnItsWay = "Another message is on its way to this agent. Wait a moment."
     private var flying: Snapshot?
-    private static let backInBox = "It is back in your box: check the pane before you send it again."
     /// What became of a conversation's last message, and when it was said.
     private struct Said { var what: Result; var at: Double }
     /// What became of each conversation's last message here, under its id.
     @Published private var results: [String: Said] = [:] { didSet { scheduleRedraw() } }
     private var lastHere: Said? { conversation.flatMap { results[$0] } }
     private var restoring = false
+    /// True while the text view reports the person's own input: the words changed by a key or the pointer, not by a program (`userEdit`).
+    public private(set) var inUserInput = false
     private var lateHandle: Int?
     /// The column closed: this bar's box is on no screen any more.
     private var closed = false
@@ -165,6 +166,35 @@ public struct BarNotice: Equatable, Sendable {
     /// Tells the extensions the box changed: its words (the text's own change), its caret (the text views call `selectionChanged`) or its owner.
     public func boxChanged() { for e in extensions { e.boxChanged(in: self) } }
     public func selectionChanged() { boxChanged() }
+
+    // MARK: Dictation (slice D3)
+
+    /// The text view says the person changed the words (a key, a paste, an undo in the box): the same as setting `text`, marked as the person's input,
+    /// so dictation learns from the person's edits and never from a program's writes.
+    public func userEdit(_ new: String) {
+        inUserInput = true
+        text = new
+        inUserInput = false
+    }
+
+    /// Puts the keyboard in the box (a dictation press does, so its words and the caret are seen).
+    public func focusBox() { focusToken += 1 }
+
+    /// The text view lost the keyboard.
+    public func textBoxLostFocus(windowIsActive: Bool) { for e in extensions { e.boxLostFocus(in: self, windowIsActive: windowIsActive) } }
+
+    /// A dictation press is writing into this conversation's box, from this bar or another on it: nobody types, sends, adds or points meanwhile.
+    public var dictating: Bool { hold.dictation.locked(idsHere) }
+    public var dictatingElsewhere: Bool { hold.dictation.locked(idsHere, besides: self) }
+    /// This bar's own press began or ended.
+    public func setDictating(_ on: Bool) { hold.setDictating(on ? idsHere : nil, by: self) }
+
+    /// A press of Send, Enter or Add is offered to every extension before anything happens: true when one of them took it.
+    func takenByExtension() -> Bool {
+        var taken = false
+        for e in extensions where e.takesSend(in: self) { taken = true }
+        return taken
+    }
 
     /// The linked machines the list names, for the one line another machine's conversation has in the bar's place (`ReaderModel` keeps it).
     public var machines: [MachineStatus] = [] { didSet { if machines != oldValue && farMachine != nil { redraw() } } }
@@ -401,6 +431,7 @@ public struct BarNotice: Equatable, Sendable {
     public func press() {
         onUse?()
         refresh()
+        if takenByExtension() { return }
         guard let entry, canSend, let c = conversation else { return }
         let message = composed
         if let p = SendRules.problem(message.text, hasImages: message.hasImages) { fail(p.plain, conversation: c); return }
@@ -426,6 +457,8 @@ public struct BarNotice: Equatable, Sendable {
     /// This bar is going (its column closes): its own message still in its window is taken back. Another bar's, only shown here, stays.
     public func withdraw() {
         closed = true
+        // Its press too, now: the mic's own leaving can come after the bar is gone.
+        dictation?.model.reset()
         if let s = hold.send(by: self) { hold.undo(in: Array(s.ids)) }
     }
 
@@ -492,6 +525,10 @@ public struct BarNotice: Equatable, Sendable {
         if farMachine != nil { return false }
         if isHeld {
             if let c = conversation { fail(heldHere ? "The message is in its Undo window. Undo it first, or wait a moment." : Self.anotherHeld, conversation: c) }
+            return false
+        }
+        if dictating {
+            notify("Stop dictation first.", isError: true)
             return false
         }
         putOutcomeAway()
@@ -578,7 +615,7 @@ public struct BarNotice: Equatable, Sendable {
         case .sent(let info):
             if info.delivery == .notDelivered {
                 putBack(snap); restored = true
-                said = .failed("\(info.label) did not take that message. \(Self.backInBox)")
+                said = .failed(SendRefusal.notTaken(info.label))
             } else {
                 let record = SentRecord(at: at, label: info.label, agent: info.agent, delivered: info.delivery?.rawValue)
                 hold.keepCopy(in: snap.conversation, text: info.text ?? held.message.text, pointed: snap.target != nil, record: record)
@@ -606,7 +643,8 @@ public struct BarNotice: Equatable, Sendable {
         let ids = [snap.conversation] + sendIds, here = onScreen(snap.conversation)
         let now = here ? Draft(text: text, sid: snap.conversation, target: target) : box(of: ids) ?? Draft(text: "", sid: snap.conversation)
         let empty = SendRules.normalised(now.text).isEmpty
-        if !empty || now.target != nil, extensions.contains(where: { $0.keepUnsent(SendRules.normalised(snap.typed), conversation: snap.conversation, in: self) }) { return }
+        // A box that dictation is writing into is taken too: words put in it would be written over.
+        if !empty || now.target != nil || hold.dictation.locked(ids), extensions.contains(where: { $0.keepUnsent(SendRules.normalised(snap.typed), conversation: snap.conversation, in: self) }) { return }
         // A message of photos or a batch alone had no words in the box: what was typed meanwhile stays as it is.
         let words = snap.typed.isEmpty ? now.text : empty ? snap.typed : snap.typed + "\n\n" + now.text
         guard here else { share(Draft(text: words, sid: snap.conversation, target: now.target ?? snap.target), ids: ids); return }

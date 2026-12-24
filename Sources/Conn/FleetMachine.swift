@@ -25,6 +25,8 @@ final class Machine: ObservableObject, Identifiable {
     /// The tunnel of a machine of another computer.
     let tunnel: RemoteMachineModel?
     let promptWatch: PermissionPromptWatch
+    /// The panes whose command waits on a macOS privacy dialog (`PrivacyPromptWatch`). Set on the first machine only: the log that says so is this Mac's.
+    var macOSWaits: () -> Set<String> = { [] }
 
     private let endpointOf: () -> HerdrEndpoint
     private let storeOf: () -> HerdrStore
@@ -59,7 +61,7 @@ final class Machine: ObservableObject, Identifiable {
     /// Herdr's snapshot of this machine, with the finishes the person already opened shown as idle (L16, the first machine only) and the agents at a permission prompt
     /// that Herdr did not call blocked shown as needing you.
     var shownSnapshot: Snapshot {
-        let base = store.snapshot, panes = promptWatch.panes, marks = seenOf?()
+        let base = store.snapshot, panes = promptWatch.panes.union(macOSWaits()), marks = seenOf?()
         if panes.isEmpty && (marks?.isEmpty ?? true) { return base }
         if let c = overlay, c.panes == panes, c.seen == marks, c.base == base { return c.shown }
         let shown = marks.map { base.shown(prompts: panes, seen: $0, herdrSession: endpoint.session) } ?? base.showingPermissionPrompts(on: panes)

@@ -10,8 +10,12 @@ import Foundation
     var selection: Range<Int> { get set }
     /// The keyboard is in the box. The words go to the selection then, else to the end of the text.
     var hasKeyboardFocus: Bool { get }
-    /// False while the box cannot take words (a send is running): a press then refuses to begin.
+    /// False while the box cannot take words (a send is running, or another bar on the conversation is dictating): a press then refuses to begin.
     var isEditable: Bool { get }
-    /// Puts the keyboard in the box (after Use it and Undo, as the page does).
+    /// An input method has marked text in the box: a press does not begin over it and Escape is its own.
+    var isComposing: Bool { get }
+    /// Puts the keyboard in the box (after Use it and Undo, as the page does, and on the Mac when a press begins).
     func focus()
 }
+
+extension BarTextBox { public var isComposing: Bool { false } }

@@ -24,6 +24,8 @@ struct NativeReaderColumn: View {
             }
         }
         .accessibilityIdentifier("native-reader-column")
+        // The two covers above hide the bar and its mic: dictation must not go on under them.
+        .onChange(of: app.privacy || app.readerHasNoTranscript, initial: true) { _, covered in model.bar?.dictation?.covered = covered }
         // The column appears after the agent was chosen: show its conversation at once.
         .onAppear { app.pinReader(); app.startReaderWarmer() }
     }

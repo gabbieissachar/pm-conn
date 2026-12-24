@@ -23,7 +23,7 @@ enum TestImages {
 final class MovingUploader: PhotoUploading, @unchecked Sendable {
     let during: @MainActor () -> Void
     init(during: @escaping @MainActor () -> Void) { self.during = during }
-    func upload(name: String, data: Data) async throws -> UploadedPhoto {
+    func upload(name: String, data: Data, machine: String?) async throws -> UploadedPhoto {
         await MainActor.run { during() }
         return UploadedPhoto(id: "saved-" + name)
     }
@@ -707,7 +707,7 @@ final class MovingUploader: PhotoUploading, @unchecked Sendable {
         let store = PhotoStore()
         store.add("s1", [png("a.png")])
         let key = store.list("s1")[0].key
-        do { _ = try await store.uploadAll("s1", keys: [key, 999], using: FixtureUploader(), step: { _, _ in }); Issue.record("should have stopped") }
+        do { _ = try await store.uploadAll("s1", keys: [key, 999], machine: nil, using: FixtureUploader(), step: { _, _ in }); Issue.record("should have stopped") }
         catch let e as PhotoUploadError { #expect(e.words.hasPrefix("A photo went missing")) } catch { Issue.record("wrong error") }
     }
 

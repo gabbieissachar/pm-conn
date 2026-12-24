@@ -159,7 +159,7 @@ private struct WatchColumnView: View {
 
     private func header(_ column: WatchColumn) -> some View {
         let a = agent(column)
-        let name = a?.name ?? app.stars.label(for: column.session, agentNames: app.agentNamesBySession)
+        let name = a?.name ?? app.watchColumnLabel(column.session)
         return HStack(spacing: Space.xs) {
             if let a = a {
                 StateGlyph(state: a.state, size: 12)
@@ -170,7 +170,7 @@ private struct WatchColumnView: View {
                 .redacted(reason: app.privacy ? .placeholder : [])
                 .help(app.privacy ? "Agent name" : name)
             // An agent of another machine says which (slice H5); a copy with one machine, and the first machine's agents, show none.
-            if let a = a, let machine = app.machineSuffix(for: a) {
+            if let machine = app.columnMachineChip(for: column.session, agent: a) {
                 MachineChip(label: machine)      // the same chip as the AGENTS row: a long label is cut
                     .accessibilityIdentifier("watch-machine-chip")
             }

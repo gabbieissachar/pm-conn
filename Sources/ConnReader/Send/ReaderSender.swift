@@ -1,8 +1,8 @@
 // The send itself: one POST to the reader's `/send` route through W's writer, so the reader's own checks stay the reader's (the agent is in the
 // foreground of its pane, one send at a time, the input box emptied first, the session's log confirms the message arrived). The body is exactly
-// `{session_id, text}` (and `images` when photos go with it): any other key is a 400. A send is made once: a handler's answer, a timeout and a
-// dropped connection are never sent again (the writer's rule), and a drop is `mayHaveRun`, which tells the person to check the pane. Nothing here
-// logs the text. Foundation only: macOS and iOS.
+// `{session_id, text}` (and `images` when photos go with it): any other key is a 400. A send for a session of another machine adds `machine` and
+// `send_id` (`MachineSend.swift`). A send is made once: a handler's answer, a timeout and a dropped connection are never sent again (the writer's
+// rule), and a drop is `mayHaveRun`, which tells the person to check the pane. Nothing here logs the text. Foundation only: macOS and iOS.
 import Foundation
 
 /// What the route said about the delivery after it typed the message (`sendconfirm.js`).
@@ -42,6 +42,11 @@ public protocol ReaderSending: Sendable {
 
 /// The reader's own words for each refusal code, for an answer that carries none (`api.js` `sendPrompt`).
 public enum SendRefusal {
+    /// The reader typed the message and the session's log never took it.
+    public static func notTaken(_ label: String) -> String {
+        "\(label) did not take that message. It is back in your box: check the pane before you send it again."
+    }
+
     public static func words(code: String, message: String) -> String {
         if !message.isEmpty { return message }
         switch code {
@@ -90,18 +95,51 @@ public struct HTTPReaderSender: ReaderSending {
         }
     }
 
-    static func outcome(of reply: ReaderReply) -> SendOutcome {
-        let o = reply.json ?? [:]
+    static func outcome(of reply: ReaderReply) -> SendOutcome { .sent(sentInfo(reply.json ?? [:])) }
+
+    static func sentInfo(_ o: [String: Any]) -> SentInfo {
         let delivery = ((o["delivery"] as? [String: Any])?["state"] as? String).flatMap(SendDelivery.init(rawValue:))
         let label = (o["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "the agent"
         let text = (o["text"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        return .sent(SentInfo(label: label, agent: o["status"] as? String, delivery: delivery, text: text))
+        return SentInfo(label: label, agent: o["status"] as? String, delivery: delivery, text: text)
+    }
+}
+
+extension HTTPReaderSender: FarReaderSending {
+    /// A far send crosses the link, which gives up after 60 s (`peers.js`): the app waits longer, so it hears what the near node says.
+    public static let farTimeout: TimeInterval = 75
+
+    public func send(_ message: FarSend) async -> FarReply {
+        // With no machine the route would type into a pane of this Mac.
+        guard ObjectPath.validMachine(message.machine) else { return .notSent("Not sent: no machine is named for this conversation.") }
+        var body: [String: Any] = ["session_id": message.session, "text": message.text, "machine": message.machine, "send_id": message.sendID]
+        if !message.images.isEmpty { body["images"] = message.images }
+        do {
+            let reply = try await writer.post("send", json: body, timeout: Self.farTimeout)
+            return Self.farReply(of: reply)
+        } catch let e as ReaderWriteError {
+            switch e {
+            case .mayHaveRun: return .noAnswer
+            case .rejected(let status, let code, let message): return .refused(status: status, code: code, message: message)
+            case .writesOff, .notLoopback, .tooLarge, .refused, .notSent: return .notSent(e.plain)
+            }
+        } catch {
+            // Nothing says whether the request left: the safe reading is that it may have.
+            return .noAnswer
+        }
+    }
+
+    /// A 2xx that is a JSON object is a success. Its `status` is not looked at: the far answer is spread after the route's `ok`, so it holds the
+    /// agent's state there.
+    static func farReply(of reply: ReaderReply) -> FarReply {
+        guard let o = reply.json else { return .noAnswer }
+        return .answered(sentInfo(o), already: (o["already"] as? Bool) == true, at: (o["at"] as? NSNumber)?.doubleValue)
     }
 }
 
 /// A sender that sends nothing: it records each call and answers from a closure. A fixture launch, the iPhone app's check and the tests use it,
 /// so no check ever reaches a pane.
-public actor FixtureSender: ReaderSending {
+public actor FixtureSender: ReaderSending, FarReaderSending {
     public struct Call: Equatable, Sendable {
         public let session: String
         public let text: String
@@ -109,9 +147,19 @@ public actor FixtureSender: ReaderSending {
         public init(session: String, text: String, images: [String] = []) { self.session = session; self.text = text; self.images = images }
     }
     public private(set) var calls: [Call] = []
+    public private(set) var farCalls: [FarSend] = []
     private let answer: @Sendable (Call) -> SendOutcome
+    private var farAnswer: @Sendable (FarSend) -> FarReply = { _ in .answered(SentInfo(label: "fixture agent", agent: "idle", delivery: .delivered), already: false, at: nil) }
 
     public init(answer: @escaping @Sendable (Call) -> SendOutcome = { _ in .sent(SentInfo(label: "fixture agent", agent: "idle", delivery: .delivered)) }) { self.answer = answer }
+
+    /// Not a second `init` parameter: `.notSent` is in both answers, so Swift 5 would give a bare trailing closure to the later one.
+    public func answerFar(_ answer: @escaping @Sendable (FarSend) -> FarReply) { farAnswer = answer }
+
+    public func send(_ message: FarSend) async -> FarReply {
+        farCalls.append(message)
+        return farAnswer(message)
+    }
 
     public func send(session: String, text: String, images: [String]) async -> SendOutcome {
         let call = Call(session: session, text: text, images: images)

@@ -13,6 +13,25 @@ public enum DictationAudioError: Error, Equatable, Sendable {
     case disabled(String)
 }
 
+/// What the system says about this app's use of the microphone, without asking for it (reading it never raises a prompt). The dictation controller reads it when Conn comes back to the front,
+/// so the "cannot use the microphone" note goes away once the person has turned access on in System Settings.
+public enum MicrophoneAccess: Equatable, Sendable {
+    case authorized, denied, restricted, notDetermined
+
+    public static func current() -> MicrophoneAccess {
+        #if os(macOS)
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: return .authorized
+        case .notDetermined: return .notDetermined
+        case .restricted: return .restricted
+        default: return .denied
+        }
+        #else
+        return .notDetermined
+        #endif
+    }
+}
+
 public protocol DictationAudioSource: AnyObject, Sendable {
     /// Starts handing audio buffers (any PCM format, any thread) to `deliver`. `ended` is called when the source runs out by itself (a file does; the
     /// microphone never does). Throws when the source cannot start; nothing is delivered then.
@@ -154,13 +173,14 @@ public final class MicrophoneSource: DictationAudioSource, @unchecked Sendable {
 
     private static func ensurePermission() async throws {
         #if os(macOS)
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        // The one answer the controller's note also reads, so the two cannot drift apart.
+        switch MicrophoneAccess.current() {
         case .authorized: return
         case .notDetermined:
             if await AVCaptureDevice.requestAccess(for: .audio) { return }
             throw DictationAudioError.microphoneDenied
         case .restricted: throw DictationAudioError.microphoneRestricted
-        default: throw DictationAudioError.microphoneDenied
+        case .denied: throw DictationAudioError.microphoneDenied
         }
         #else
         if #available(iOS 17.0, *) {

@@ -11,13 +11,15 @@ import ConnDictation
     func take() -> [DictationPageMessage] { defer { sent = [] }; return sent }
 }
 
-/// A host that answers a cancel the way the Mac controller does: at once, with an idle state, in the same call.
+/// A host that answers the way the Mac controller does: at once, in the same call. A cancel gets an idle state, a settled edit the line about what was learned.
 @MainActor private final class AnsweringHost: DictationHost {
     var sent: [DictationPageMessage] = []
+    var learned: String?
     weak var model: BarDictationModel?
     func send(_ message: DictationPageMessage) {
         sent.append(message)
         if message == .cancel { model?.receive(.state(.idle, note: nil, warn: false)) }
+        if case .settle = message, let learned { model?.receive(.note(learned, warn: false)) }
     }
 }
 
@@ -378,9 +380,10 @@ import ConnDictation
         #expect(r.box.text == "Say: hello world")
         r.propose("apple", "Hello, world.", from: "hello world")
         r.propose("haiku", "Hello world!", from: "hello world")
+        let focused = r.box.focusCount
         r.model.useProposal(pass: "haiku")
         #expect(r.box.text == "Say: Hello world!" && r.box.selection == 17..<17)
-        #expect(r.model.cards.isEmpty && r.box.focusCount == 1)
+        #expect(r.model.cards.isEmpty && r.box.focusCount == focused + 1)
         #expect(r.model.note == .init(text: "Cleaned up.", warn: false, hasUndo: true))
     }
 
@@ -494,6 +497,52 @@ import ConnDictation
         #expect(r.model.cards.isEmpty && r.model.note == nil)
     }
 
+    @Test func useItAndUndoDoNothingWhileTheBoxTakesNoWords() {
+        let r = Rig()
+        r.land("hello world")
+        r.propose("apple", "Hello, world.", from: "hello world")
+        r.box.isEditable = false  // another bar on the conversation is dictating
+        r.model.useProposal(pass: "apple")
+        #expect(r.box.text == "hello world" && r.model.cards.count == 1)
+        #expect(r.model.note?.text == "The message box is busy right now.")
+        r.box.isEditable = true
+        r.model.useProposal(pass: "apple")
+        r.box.isEditable = false
+        r.model.undo()
+        #expect(r.box.text == "Hello, world.")
+        r.box.isEditable = true
+        r.model.undo()
+        #expect(r.box.text == "hello world")
+    }
+
+    @Test func aPressPutsTheKeyboardInTheBoxAfterChoosingWhereItsWordsGo() {
+        let r = Rig("abc", caret: 1)
+        r.box.hasKeyboardFocus = false
+        r.prepare(); r.say("x")
+        #expect(r.box.text == "abc x", "the words still go to the end of a box nobody had clicked")
+        #expect(r.box.focusCount == 1 && r.box.hasKeyboardFocus, "so Escape reaches the press")
+    }
+
+    @Test func howLongTheMicWasDownIsTheViewsWhenItHasThePointersTimes() {
+        let r = Rig()
+        r.model.micDown(); r.clock += 0.6; r.model.micUp(heldFor: 0.08)
+        #expect(r.host.take() == [.start, .stop(heldFor: 0.08)], "a busy main thread does not turn a tap into a hold")
+    }
+
+    @Test func whatSettlingTheLastEditSaysStaysUpWhenTheNextPressBegins() {
+        let host = AnsweringHost()
+        host.learned = "Learned one word."
+        let box = FakeBox()
+        let model = BarDictationModel(host: host, box: box, timers: ManualTimers(), clock: { 0 })
+        host.model = model
+        model.receive(.state(.preparing, note: nil, warn: false))
+        model.receive(.done(text: "fm send", press: 1))
+        box.text = "fm-send"
+        model.boxChanged(byUser: true)
+        model.receive(.state(.preparing, note: nil, warn: false))
+        #expect(model.note?.text == "Learned one word.")
+    }
+
     // MARK: learning from an edit
 
     @Test func anEditedLandingIsSettledOnceWithItsRangeAndTheEditedFlag() {
@@ -576,10 +625,11 @@ import ConnDictation
 
     // MARK: limits
 
-    @Test func aHeldPressNobodyEndsLetsGoOfTheBoxAfterTwoMinutes() {
+    @Test func aHeldPressNobodyEndsLetsGoOfTheBoxAtTheBarsLimit() {
+        #expect(BarDictationModel.pressLimitSeconds > 120, "the Mac controller stops at 120 s and says why: the bar's own limit must not come first")
         let r = Rig("keep")
         r.prepare(); r.listen(); r.say("half")
-        r.timers.advance(119)
+        r.timers.advance(BarDictationModel.pressLimitSeconds - 1)
         #expect(r.model.phase == .listening && r.host.take().isEmpty)
         r.timers.advance(1)
         #expect(r.model.phase == .idle && r.box.text == "keep" && r.host.take() == [.cancel])
@@ -588,20 +638,55 @@ import ConnDictation
     @Test func handsFreeAtTheLimitAsksToFinishAndKeepsItsWordsThenGivesUpOnlyIfNothingAnswers() {
         let r = Rig("keep")
         r.prepare(hands: true); r.listen(hands: true); r.say("some words")
-        r.timers.advance(120)
+        r.timers.advance(BarDictationModel.pressLimitSeconds)
         #expect(r.host.take() == [.finish] && r.model.phase == .listening)
         // The engine's owner answers: the words land and the second timer is gone.
         r.model.receive(.state(.finishing, note: nil, warn: false))
         r.done("some words")
-        r.timers.advance(15)
+        r.timers.advance(60)
         #expect(r.box.text == "keep some words" && r.host.take().isEmpty)
 
         let stuck = Rig("keep")
         stuck.prepare(hands: true); stuck.listen(hands: true); stuck.say("some words")
-        stuck.timers.advance(120)
+        stuck.timers.advance(BarDictationModel.pressLimitSeconds)
         _ = stuck.host.take()
         stuck.timers.advance(15)
+        #expect(stuck.host.take().isEmpty && stuck.model.phase == .listening, "the Mac controller allows a finish 15 s: the bar must not give up first")
+        stuck.timers.advance(BarDictationModel.finishGraceSeconds - 15)
         #expect(stuck.host.take() == [.cancel] && stuck.model.phase == .idle && stuck.box.text == "keep")
+    }
+
+    @Test func aPressThatIsFinishingNearTheLimitKeepsItsWordsForTheControllersWholeGraceTime() {
+        for hands in [false, true] {
+            // Stopped just before the bar's limit; the recognizer answers at the end of the Mac controller's 15 s.
+            let r = Rig("keep")
+            r.prepare(hands: hands); r.listen(hands: hands); r.say("some words")
+            r.timers.advance(BarDictationModel.pressLimitSeconds - 1)
+            r.model.receive(.state(.finishing, note: nil, warn: false))
+            r.timers.advance(15)
+            #expect(r.host.take().isEmpty && r.model.phase == .finishing)
+            r.done("some words")
+            r.timers.advance(500)
+            #expect(r.box.text == "keep some words" && r.model.phase == .idle && r.host.take().isEmpty)
+        }
+        // Asked to finish by the bar's own limit, and answered late: the finish has its whole time from the answer.
+        let late = Rig("keep")
+        late.prepare(hands: true); late.listen(hands: true); late.say("some words")
+        late.timers.advance(BarDictationModel.pressLimitSeconds)
+        #expect(late.host.take() == [.finish])
+        late.timers.advance(10)
+        late.model.receive(.state(.finishing, note: nil, warn: false))
+        late.timers.advance(15)
+        late.done("some words")
+        #expect(late.box.text == "keep some words" && late.host.take().isEmpty)
+    }
+
+    @Test func aFinishThatNothingEndsLetsGoOfTheBox() {
+        let r = Rig("keep")
+        r.prepare(); r.listen(); r.say("half")
+        r.model.receive(.state(.finishing, note: nil, warn: false))
+        r.timers.advance(BarDictationModel.finishGraceSeconds)
+        #expect(r.host.take() == [.cancel] && r.model.phase == .idle && r.box.text == "keep")
     }
 
     @Test func aPressThatEndedInTimeCancelsItsLimit() {

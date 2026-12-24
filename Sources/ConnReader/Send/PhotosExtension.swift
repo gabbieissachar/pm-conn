@@ -140,7 +140,7 @@ import UniformTypeIdentifiers
         guard let uploader = bar.uploader else { throw BarSendStop("\(WritesWords.controlOff) Nothing was sent.") }
         var out = message
         do {
-            out.images = try await store.uploadAll(bar.home(for: conversation), keys: keys, using: uploader, step: { [weak bar] n, of in
+            out.images = try await store.uploadAll(bar.home(for: conversation), keys: keys, machine: nil, using: uploader, step: { [weak bar] n, of in
                 bar?.flightNote = n == 0 ? nil : "Uploading \(of > 1 ? "photo \(n) of \(of)" : "the photo")\u{2026}"
             })
         } catch let e as PhotoUploadError {

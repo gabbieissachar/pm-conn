@@ -19,6 +19,7 @@ extension AppModel {
     func watchColumnLabel(_ session: String) -> String {
         if let own = ext.columnTitle(session) { return own }
         if let a = agent(forSession: session) { return a.name }
+        if let pane = farSessions.conversation(session)?.pane { return pane }      // another machine's, with no agent in sight: the name the reader lists it under
         return stars.label(for: session, agentNames: agentNamesBySession)
     }
 

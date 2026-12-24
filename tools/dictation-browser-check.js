@@ -9,7 +9,8 @@
 // The in-app check (`CONN_UI_CHECK_ONLY=dictation`) drives the script on the fixture's invented page, whose box is an `<input>`. This one draws it on the real page's `<textarea>`, in the
 // reader's own CSS, light and dark, at a Watch column's width and at the Reader's: where the mic and the chip sit, whether the mirror that dims the live words lines up with the box
 // (same wrapping, same height, same first-line offset), what the script says to Conn, and that nothing is sent. Conn is replaced by a stand-in handler that records the messages.
-// It reads the reader's helper `e2e/axi.js` and changes nothing under `setup/`.
+// It reads the reader's helper `e2e/axi.js` and changes nothing under `setup/`. Every `emulate` here names the size and the colour scheme together: one that names only the scheme puts the window back to its
+// own size, so the screenshots would not be at the width they are named for.
 
 const fs = require('fs');
 const path = require('path');
@@ -35,7 +36,8 @@ const LONG = 'Ask leader-demo to rebase onto main and rerun the tests, then tell
 
 let stopLab = () => {};
 (async () => {
-  const { lab, port, stop } = await startLab(folder, {});
+  // The lab reader must publish no key file for Conn (server.js writes one at start unless this is 0); this check needs none.
+  const { lab, port, stop } = await startLab(folder, { CONN_READER_CONN_ROUTE: '0' });
   stopLab = stop;
   fs.mkdirSync(shots, { recursive: true });
   const sid = lab.crew[0];
@@ -57,11 +59,11 @@ let stopLab = () => {};
     inject(script);
     await sleep(500);
     // Hello first; then the registered session names (read in the background, so not before the page answers).
-    check((await msgs())[0] === 'hello' && (await msgs()).every((t) => t === 'hello' || t === 'names'), `${name}: the script says hello to Conn, and on load only reads the session names`, JSON.stringify(await msgs()));
+    check((await msgs())[0] === 'hello' && (await msgs()).every((t) => t === 'hello' || t === 'names' || t === 'target') && (await msgs()).includes('target'), `${name}: the script says hello to Conn, says it has a box to go into, and on load only reads the session names`, JSON.stringify(await msgs()));
     event({ e: 'config', lang: 'en', chord: '\u2318\u21e7Space', synthetic: false });
     // A press forged by the page's own script is ignored: an event made by script is not trusted.
     ev(`const m = document.getElementById('conn-dict-mic'); m.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 9, bubbles: true })); m.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })); document.getElementById('conn-dict-lang').click(); return true;`);
-    check((await msgs()).every((t) => t === 'hello' || t === 'names'), `${name}: events the page's own script makes (a forged press, a forged chip click) say nothing to Conn`, JSON.stringify(await msgs()));
+    check((await msgs()).every((t) => t === 'hello' || t === 'names' || t === 'target'), `${name}: events the page's own script makes (a forged press, a forged chip click) say nothing to Conn`, JSON.stringify(await msgs()));
     // From here the stand-in plays Conn's check, whose events are made by script.
     event({ e: 'config', lang: 'en', chord: '\u2318\u21e7Space', synthetic: true });
     const row = ev(`const r = document.querySelector('.dock-row'); return [...r.children].filter(e => e.id).map(e => e.id);`);
@@ -87,9 +89,9 @@ let stopLab = () => {};
     // The first glyph's box sits about half the leading (1.7 px at 16/1.4) under the content edge.
     check(fit.mLines === fit.bLines && fit.mw === fit.bw && Math.abs(fit.left) <= 0.5 && fit.top >= 0 && fit.top <= 3 && fit.same, `${name}: the mirror wraps like the box (same content width, same ${fit.bLines} lines, first line at the box's own offset, scrolled together; the box is at its end when the words are)`, JSON.stringify(fit));
     axi('screenshot', path.join(shots, `dictation-${name}-listening-light.png`));
-    axi('emulate', '--color-scheme', 'dark'); await sleep(500);
+    axi('emulate', '--viewport', viewport, '--color-scheme', 'dark'); await sleep(500);
     axi('screenshot', path.join(shots, `dictation-${name}-listening-dark.png`));
-    axi('emulate', '--color-scheme', 'light'); await sleep(300);
+    axi('emulate', '--viewport', viewport, '--color-scheme', 'light'); await sleep(300);
     ev(`document.getElementById('conn-dict-mic').dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 5, bubbles: true })); return true;`);
     event({ e: 'state', s: 'finishing' });
     event({ e: 'done', text: LONG });
@@ -114,9 +116,9 @@ let stopLab = () => {};
     const cards = ev(`const c = [...document.querySelectorAll('.conn-dict-card')]; return { n: c.length, ins: c.map(x => x.querySelectorAll('ins').length), del: c.map(x => x.querySelectorAll('del').length), text: c[0] && c[0].textContent.slice(0, 40) };`);
     check(cards.n === 2 && cards.ins.join() === '1,1' && cards.del.join() === '1,1', `${name}: two passes show two cards with their word diffs`, JSON.stringify(cards));
     axi('screenshot', path.join(shots, `dictation-${name}-cards-light.png`));
-    axi('emulate', '--color-scheme', 'dark'); await sleep(500);
+    axi('emulate', '--viewport', viewport, '--color-scheme', 'dark'); await sleep(500);
     axi('screenshot', path.join(shots, `dictation-${name}-cards-dark.png`));
-    axi('emulate', '--color-scheme', 'light'); await sleep(300);
+    axi('emulate', '--viewport', viewport, '--color-scheme', 'light'); await sleep(300);
     ev(`document.querySelector('.conn-dict-card .cd-use').click(); return true;`);
     const used = ev(`return { value: document.getElementById('dock-text').value, cards: document.querySelectorAll('.conn-dict-card').length };`);
     check(used.value === 'Ask leader-demo, to rebase' && used.cards === 0, `${name}: Use it puts the suggestion in the box and closes the cards`, JSON.stringify(used));
@@ -148,18 +150,18 @@ let stopLab = () => {};
     check(JSON.stringify(await micGeo()) === JSON.stringify(idleGeo), `${name}: the mic keeps its size and place in hands-free`, JSON.stringify([idleGeo, await micGeo()]));
     ev(`document.getElementById('dock-text').value = 'Note: ' + ${JSON.stringify(LONG.slice(0, 120))}; return true;`);
     axi('screenshot', path.join(shots, `dictation-${name}-handsfree-light.png`));
-    axi('emulate', '--color-scheme', 'dark'); await sleep(500);
+    axi('emulate', '--viewport', viewport, '--color-scheme', 'dark'); await sleep(500);
     // The scheme changes while hands-free is on (it may be on for minutes): the mirror and the caret follow the box's own colour, so the words stay readable.
     const darkInk = ev(`const b = document.getElementById('dock-text'), m = document.querySelector('.conn-dict-mirror'); return { box: getComputedStyle(b).color, mirror: getComputedStyle(m).color, caret: getComputedStyle(b).caretColor };`);
     check(darkInk.box === darkInk.mirror && darkInk.caret === darkInk.box, `${name}: a scheme change during hands-free keeps the mirror and the caret in the box's colour`, JSON.stringify(darkInk));
     axi('screenshot', path.join(shots, `dictation-${name}-handsfree-dark.png`));
-    axi('emulate', '--color-scheme', 'light'); await sleep(300);
+    axi('emulate', '--viewport', viewport, '--color-scheme', 'light'); await sleep(300);
     // A long press: the window is resized while hands-free is on, and the mirror must stay on the box.
     event({ e: 'text', settled: LONG.slice(0, 80), live: LONG.slice(80, 120) });
     const view = viewport.split('x');
-    axi('emulate', '--viewport', `${Number(view[0]) + 60}x${view[1]}x1`); await sleep(600);
+    axi('emulate', '--viewport', `${Number(view[0]) + 60}x${view[1]}x1`, '--color-scheme', 'light'); await sleep(600);
     const fitMoved = ev(`const m = document.querySelector('.conn-dict-mirror').getBoundingClientRect(), b = document.getElementById('dock-text').getBoundingClientRect(); const R = (v) => Math.round(v * 10) / 10; return { dl: R(m.left - b.left), dt: R(m.top - b.top), dw: R(m.width - b.width), dh: R(m.height - b.height) };`);
-    axi('emulate', '--viewport', viewport); await sleep(600);
+    axi('emulate', '--viewport', viewport, '--color-scheme', 'light'); await sleep(600);
     const fitBack = ev(`const m = document.querySelector('.conn-dict-mirror').getBoundingClientRect(), b = document.getElementById('dock-text').getBoundingClientRect(); const R = (v) => Math.round(v * 10) / 10; return { dl: R(m.left - b.left), dt: R(m.top - b.top), dw: R(m.width - b.width), dh: R(m.height - b.height) };`);
     check(Object.values(fitMoved).every((v) => Math.abs(v) <= 0.5) && Object.values(fitBack).every((v) => Math.abs(v) <= 0.5), `${name}: when the window is resized during hands-free the mirror stays exactly on the box`, JSON.stringify({ fitMoved, fitBack }));
     // A note that arrives while hands-free is on (Conn says what it learned) shows for its few seconds and the hint that says how to stop comes back, because the mic is still open.

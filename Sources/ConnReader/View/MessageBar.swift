@@ -23,9 +23,23 @@ public enum BarKey: Equatable, Sendable { case enter, shiftEnter, escape, up, do
     func caretRect() -> CGRect?
     /// The box has the keyboard (the @ list opens only then, so a draft that comes back never opens it). Not `isFocused`: `UIView` has one of its own (the focus engine's), and the iPhone app's build broke on it.
     var hasFocus: Bool { get }
+    /// An input method has marked text in the box: Enter and Escape belong to it, and dictation does not begin over it (D3).
+    var isComposing: Bool { get }
+    /// Puts the whole of `text` in the box as a program's write. The box's own undo starts again, since a step from before would cut or double words.
+    func replaceText(_ text: String)
+    /// Draws the characters in `range` (UTF-16 offsets) dimmed, as words still being recognised (D3), and every other character in the normal colour. nil: none dimmed.
+    func markLive(_ range: Range<Int>?)
+    /// Scrolls the box so the characters in `range` are in sight. Both systems' text views have it; setting the selection alone does not scroll.
+    func scrollRangeToVisible(_ range: NSRange)
 }
 
-extension BarTextView { public var hasFocus: Bool { true } }
+extension BarTextView {
+    public var hasFocus: Bool { true }
+    public var isComposing: Bool { false }
+    public func replaceText(_ text: String) { string = text }
+    public func markLive(_ range: Range<Int>?) {}
+    public func scrollRangeToVisible(_ range: NSRange) {}
+}
 
 struct MessageBar: View {
     @ObservedObject var bar: MessageBarModel
@@ -193,6 +207,7 @@ struct MessageBar: View {
                 small(exact ? "Hide exact text" : "Exact text") { exact.toggle() }
                     .accessibilityIdentifier("native-reader-bar-exact")
             }
+            slot(.actions)
             small("Copy") {
                 Pasteboard.copy(bar.outgoing)
                 bar.notify("Copied.")
@@ -240,6 +255,7 @@ struct MessageBar: View {
         HStack(alignment: .bottom, spacing: 4) {
             slot(.leading)
             box
+            slot(.afterBox)
             ForEach(0..<bar.extensions.count, id: \.self) { i in bar.extensions[i].accessory(for: bar) }
             buttons
         }
@@ -423,6 +439,25 @@ final class BarNSTextView: NSTextView, BarTextView {
     func insert(_ text: String) { insertText(text, replacementRange: selectedRange()) }
 
     var hasFocus: Bool { window?.firstResponder === self }
+    var isComposing: Bool { hasMarkedText() }
+
+    func replaceText(_ text: String) {
+        string = text
+        undoManager?.removeAllActions()
+    }
+
+    private var liveMarked = false
+    func markLive(_ range: Range<Int>?) {
+        guard let storage = textStorage else { return }
+        let live = range.flatMap { $0.isEmpty || $0.upperBound > storage.length ? nil : NSRange(location: $0.lowerBound, length: $0.count) }
+        guard live != nil || liveMarked else { return }
+        storage.beginEditing()
+        storage.addAttribute(.foregroundColor, value: NSColor.textColor, range: NSRange(location: 0, length: storage.length))
+        // A system colour, so it follows light and dark: `textColor` with an alpha is fixed when it is made, and was black on the dark box.
+        if let live { storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: live) }
+        storage.endEditing()
+        liveMarked = live != nil
+    }
 
     /// Called with the pictures on the pasteboard when it holds no words; true when the bar took them.
     var onPasteImages: (([PickedFile]) -> Bool)?
@@ -465,7 +500,12 @@ struct BarTextEditor: NSViewRepresentable {
         tv.onUse = { [weak bar] in MainActor.assumeIsolated { bar?.noteUse() } }
         // After this turn of the run loop: focus can move while SwiftUI is updating the view.
         let focus = $focused
-        tv.onFocus = { has in DispatchQueue.main.async { focus.wrappedValue = has } }
+        tv.onFocus = { [weak bar, weak tv] has in
+            DispatchQueue.main.async {
+                focus.wrappedValue = has
+                if !has { bar?.textBoxLostFocus(windowIsActive: NSApp.isActive && tv?.window?.isKeyWindow == true) }
+            }
+        }
         tv.onPasteImages = { [weak bar] images in MainActor.assumeIsolated { bar?.paste(images: images) ?? false } }
         scroll.documentView = tv
         context.coordinator.textView = tv
@@ -504,8 +544,10 @@ struct BarTextEditor: NSViewRepresentable {
         }
         func textDidChange(_ notification: Notification) {
             guard let tv = textView, tv.string != bar.text else { return }
-            bar.text = tv.string
+            bar.userEdit(tv.string)
         }
+        /// While dictation writes into the conversation's box the person's typing is refused, as the page refuses it, so the words that arrive cannot land among keystrokes.
+        func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool { !bar.dictating }
         func textViewDidChangeSelection(_ notification: Notification) { bar.selectionChanged() }
     }
 }
@@ -522,6 +564,18 @@ final class BarUITextView: UITextView, BarTextView {
     func insert(_ text: String) { insertText(text) }
     func caretRect() -> CGRect? { selectedTextRange.map { caretRect(for: $0.end) } }
     var hasFocus: Bool { isFirstResponder }
+    var isComposing: Bool { markedTextRange != nil }
+
+    private var liveMarked = false
+    func markLive(_ range: Range<Int>?) {
+        let live = range.flatMap { $0.isEmpty || $0.upperBound > textStorage.length ? nil : NSRange(location: $0.lowerBound, length: $0.count) }
+        guard live != nil || liveMarked else { return }
+        textStorage.beginEditing()
+        textStorage.addAttribute(.foregroundColor, value: UIColor.label, range: NSRange(location: 0, length: textStorage.length))
+        if let live { textStorage.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: live) }
+        textStorage.endEditing()
+        liveMarked = live != nil
+    }
 
     /// Called with the pictures on the pasteboard when it holds no words; true when the bar took them.
     var onPasteImages: (([PickedFile]) -> Bool)?
@@ -567,8 +621,12 @@ struct BarTextEditor: UIViewRepresentable {
         let focused: Binding<Bool>
         init(_ bar: MessageBarModel, focused: Binding<Bool>) { self.bar = bar; self.focused = focused; focusToken = bar.focusToken }
         func textViewDidBeginEditing(_ textView: UITextView) { DispatchQueue.main.async { [focused] in focused.wrappedValue = true } }
-        func textViewDidEndEditing(_ textView: UITextView) { DispatchQueue.main.async { [focused] in focused.wrappedValue = false } }
-        func textViewDidChange(_ textView: UITextView) { if textView.text != bar.text { bar.text = textView.text } }
+        func textViewDidEndEditing(_ textView: UITextView) {
+            bar.textBoxLostFocus(windowIsActive: true)
+            DispatchQueue.main.async { [focused] in focused.wrappedValue = false }
+        }
+        func textViewDidChange(_ textView: UITextView) { if textView.text != bar.text { bar.userEdit(textView.text) } }
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool { !bar.dictating }
         func textViewDidChangeSelection(_ textView: UITextView) { bar.selectionChanged() }
     }
 }

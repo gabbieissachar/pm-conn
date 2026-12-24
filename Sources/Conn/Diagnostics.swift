@@ -131,14 +131,43 @@ enum DrawProbe {
 /// Drives the UI paths a user would: modes, compare, privacy, tabs, switcher, background pause. Prints one line per check.
 @MainActor
 enum UICheck {
+    /// The menus SwiftUI built from the commands, with their shortcuts.
+    /// Reads the whole menu bar, so `agent-menus` runs it again on the menus of a launch with the Agent view on.
+    static func shortcutAudit(report: (String, Bool, String) -> Void) {
+        var chords = 0
+        var offenders: [String] = []
+        func audit(_ i: NSMenuItem) {
+            guard !i.keyEquivalent.isEmpty else { return }
+            let f = i.keyEquivalentModifierMask
+            if f.contains(.function) || i.keyEquivalent.unicodeScalars.contains(where: { $0.value >= 0xF000 }) { return }        // the system's own Fn items (Start Dictation, Emoji & Symbols)
+            chords += 1
+            var m: KeyModifiers = []
+            if f.contains(.command) { m.insert(.command) }
+            if f.contains(.control) { m.insert(.control) }
+            if f.contains(.option) { m.insert(.option) }
+            if f.contains(.shift) { m.insert(.shift) }
+            if ![.app, .toggleFocus].contains(KeyRule.route(KeyChord(i.keyEquivalent, m))) { offenders.append("\(i.title) [\(i.keyEquivalent)]") }
+        }
+        func dump(_ m: NSMenu, _ indent: String) {
+            for i in m.items where !i.isSeparatorItem {
+                audit(i)
+                let key = i.keyEquivalent.isEmpty ? "" : " [\(i.keyEquivalentModifierMask.contains(.control) ? "^" : "")\(i.keyEquivalentModifierMask.contains(.option) ? "~" : "")\(i.keyEquivalentModifierMask.contains(.shift) ? "$" : "")\(i.keyEquivalentModifierMask.contains(.command) ? "@" : "")\(i.keyEquivalent)]"
+                if let sub = i.submenu, !["Services"].contains(i.title) { print("ui-check: menu \(indent)\(i.title)"); dump(sub, indent + "  ") } else { print("ui-check: menu \(indent)\(i.title)\(key)\(i.isEnabled ? "" : " (disabled)")") }
+            }
+        }
+        if let main = NSApp.mainMenu { dump(main, "") }
+        report("every menu shortcut carries Command (Ctrl and Alt chords stay the pane's)", chords > 0 && offenders.isEmpty, "shortcuts=\(chords) offenders=\(offenders)")
+    }
+
     static func run(model: AppModel) async {
         func wait(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
-        func report(_ name: String, _ ok: Bool, _ detail: String = "") { print("ui-check: \(ok ? "PASS" : "FAIL") \(name) \(detail)") }
+        func report(_ name: String, _ ok: Bool, _ detail: String = "") { print("ui-check: \(ok ? "PASS" : "FAIL") \(name)\(detail.isEmpty ? "" : " | " + detail)") }
         /// Waits for a stream (a child process, a first frame) to reach a state, up to `timeout` seconds. A fixed pause is a guess about how
         /// long the machine takes to start a process, and it was wrong whenever the machine was busy; a check that needs a live stream asks for it.
         func until(_ timeout: Double = 12, _ done: () -> Bool) async { var t = 0.0; while !done() && t < timeout { await wait(0.1); t += 0.1 } }
         // SwiftUI builds the menus once, from the flag the launch had; flipping the flag in this process does not rebuild them. A check
         // that needs the Agent view's menu items runs only when the launch had it on (`--agent-view`), and says so when it does not.
+        // `CONN_UI_CHECK_ONLY=agent-menus` runs just those steps, in an `--agent-view` launch.
         let menusHaveAgentView = model.agentViewEnabled
         func menuReport(_ name: String, _ ok: Bool, _ detail: String = "") {
             if menusHaveAgentView { report(name, ok, detail) } else { print("ui-check: SKIP \(name) (the menus of this launch were built with the Agent view off; run with --agent-view)") }
@@ -179,11 +208,12 @@ enum UICheck {
                "agentViewFlag=\(launchedWithAgentView) scripted=\(Runtime.config.isScriptedLaunch) attaches=\(Runtime.config.launchPlan.attachesClient) mode=\(model.mode.rawValue) clientRunning=\(model.fallback.running)")
         let list = model.snapshot.prioritized
         guard list.count > 3 else { print("ui-check: not enough agents"); return }
-        // `CONN_UI_CHECK_ONLY=name,name` runs just those checks (explorer, explorer-toggle, explorer-toggle-write, explorer-toggle-read, new-markdown, editor-tabs, editor-tabs-write, editor-tabs-read, herdr-lens, feed-pane, starred, starred-watch, spaces, reader-follow, reader-live, reader-tour, reader-held, asks, sidebar, toolbar, machine-line, plan-usage, window-fit, keepalive, control, enter-choice, truth, prompt, file-ref, markdown, md-stale, csv, native-reader, native-reader-watch, native-reader-folds, reply-panel, sleep, watch, watch-header, focus, watch-alerts, watch-keep, watch-setups, watch-setups-write, watch-setups-read, watch-trips, watch-focus, watch-solo, watch-solo-wider, watch-solo-wider-write, watch-solo-wider-read, watch-hidden-send, dictation, session-chooser, remote, fleet, fleet-sidebar, fleet-sidebar-write, fleet-sidebar-read, peer-asks, sending-write, sending-read, watch-resize, watch-trips-write, watch-trips-read, watch-resize-write, watch-resize-read), with the Agent view on as
+        // `CONN_UI_CHECK_ONLY=name,name` runs just those checks (agent-menus, explorer, explorer-toggle, explorer-toggle-write, explorer-toggle-read, new-markdown, editor-tabs, editor-tabs-write, editor-tabs-read, herdr-lens, feed-pane, starred, starred-watch, spaces, reader-follow, reader-live, reader-tour, reader-held, asks, sidebar, toolbar, machine-line, plan-usage, window-fit, keepalive, control, enter-choice, truth, prompt, file-ref, markdown, md-stale, csv, native-reader, native-reader-watch, native-reader-folds, reply-panel, sleep, watch, watch-header, focus, watch-alerts, watch-keep, watch-setups, watch-setups-write, watch-setups-read, watch-trips, watch-focus, watch-solo, watch-solo-wider, watch-solo-wider-write, watch-solo-wider-read, watch-hidden-send, dictation, newestask, memory, privacy, session-chooser, remote, fleet, fleet-sidebar, fleet-sidebar-write, fleet-sidebar-read, peer-asks, far-sessions, sending-write, sending-read, watch-resize, watch-trips-write, watch-trips-read, watch-resize-write, watch-resize-read), with the Agent view on as
         // the full suite has it by then, so one area can be run in half a minute instead of three.
         let only = Set((ProcessInfo.processInfo.environment["CONN_UI_CHECK_ONLY"] ?? "").split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) })
         if !only.isEmpty {
             model.agentViewEnabled = true; model.mode = .agent; await wait(1)
+            if only.contains("agent-menus") { await AgentViewCheck.runMenus(model: model, menusHaveAgentView: menusHaveAgentView, report: report, wait: wait) }
             if only.contains("explorer") { await ExplorerCheck.run(model: model, report: report, wait: wait) }
             if only.contains("explorer-toggle") { await ExplorerToggleCheck.run(model: model, report: report, wait: wait) }
             if only.contains("explorer-toggle-write") { await ExplorerToggleCheck.writeLaunch(model: model, report: report, wait: wait) }
@@ -231,6 +261,9 @@ enum UICheck {
             if only.contains("watch-solo") { await WatchSoloCheck.run(model: model, report: report, wait: wait) }
             if only.contains("watch-hidden-send") { await WatchHiddenSendCheck.run(model: model, report: report, wait: wait) }
             if only.contains("dictation") { await DictationCheck.run(model: model, report: report, wait: wait) }
+            if only.contains("newestask") { await NewestAskKeyCheck.run(model: model, report: report, wait: wait) }
+            if only.contains("memory") { await MemoryLineCheck.run(model: model, report: report, wait: wait) }
+            if only.contains("privacy") { await PrivacyPromptCheck.run(model: model, report: report, wait: wait) }
             if only.contains("watch-solo-wider") { await WatchSoloWiderCheck.run(model: model, report: report, wait: wait) }
             if only.contains("watch-solo-wider-write") { await WatchSoloWiderCheck.writeLaunch(model: model, report: report, wait: wait) }
             if only.contains("watch-solo-wider-read") { await WatchSoloWiderCheck.readLaunch(model: model, report: report, wait: wait) }
@@ -252,6 +285,7 @@ enum UICheck {
             if only.contains("sending-write") { await FleetSendingCheck.writeLaunch(model: model, report: report, wait: wait) }
             if only.contains("sending-read") { await FleetSendingCheck.readLaunch(model: model, report: report, wait: wait) }
             if only.contains("peer-asks") { await PeerAsksCheck.run(model: model, report: report, wait: wait) }
+            if only.contains("far-sessions") { await FarSessionsCheck.run(model: model, report: report, wait: wait) }
             // Last: it adds agents of its own to the stand-in Herdr (which cannot take them away), so any other area named beside it has already run.
             if only.contains("control") { await ControlCheck.run(model: model, report: report, wait: wait) }
             if only.contains("enter-choice") { await EnterChoiceCheck.run(model: model, report: report, wait: wait) }
@@ -312,40 +346,8 @@ enum UICheck {
                 cg.timestamp = mach_absolute_time()
                 return NSEvent(cgEvent: cg)
             }
-            func keyEvent(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags) -> NSEvent? {
-                NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
-                                 windowNumber: win.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)
-            }
-            func press(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags) -> Bool {
-                guard let e = keyEvent(chars, code, flags) else { return false }
-                return NSApp.mainMenu?.performKeyEquivalent(with: e) ?? false
-            }
             let originalZoom = model.paneZoom
-            model.setPaneZoom(1); await wait(0.3)
-            let up = press("=", 24, [.command]); await wait(0.3)
-            menuReport("Cmd+= makes the pane text bigger", up && model.paneZoom == 1.1, "zoom=\(model.paneZoom)")
-            let d1 = press("-", 27, [.command]); await wait(0.3); let z1 = model.paneZoom
-            let d2 = press("-", 27, [.command]); await wait(0.3)
-            menuReport("Cmd+- makes it smaller", d1 && z1 == 1.0 && d2 && model.paneZoom == 0.9, "zoom \(z1) then \(model.paneZoom)")
-            let reset = press("0", 29, [.command]); await wait(0.3)
-            menuReport("Cmd+0 returns to the fit", reset && model.paneZoom == 1.0, "zoom=\(model.paneZoom)")
-            model.closeHistory(); await wait(0.2)
-            // The menu runs its action on a later turn of the run loop, so each press is followed by a short wait.
-            let handled1 = press("y", 16, [.command]); await wait(0.3); let opened = model.primaryHistory != nil
-            let handled2 = press("y", 16, [.command]); await wait(0.3); let closed = model.primaryHistory == nil
-            menuReport("Cmd+Y swaps in the history and Cmd+Y swaps it out", handled1 && opened && handled2 && closed, "handled=\(handled1)/\(handled2) opened=\(opened) closed=\(closed) mode=\(model.mode.rawValue) privacy=\(model.privacy) agent=\(model.selectedAgent?.name ?? "nil")")
-            // Ownership rule: no menu shortcut claims a Ctrl or Alt chord without Command, so those keys stay the pane's.
-            func stateKey() -> String {
-                "\(model.paneZoom)|\(model.primaryHistory != nil)|\(model.selectedRef.map(String.init(describing:)) ?? "-")|\(model.mode.rawValue)|\(model.privacy)|\(model.showSwitcher)|\(model.showWeb)|\(model.sidebarVisible)|\(model.compareRef?.description ?? "-")"
-            }
-            let before = stateKey()
-            var claimed: [String] = []
-            for (chars, code) in [("=", UInt16(24)), ("-", 27), ("0", 29), ("y", 16), ("j", 38), ("k", 40), ("1", 18), ("2", 19), ("[", 33), ("]", 30), ("\\", 42), ("l", 37), ("r", 15), ("s", 1), ("f", 3), ("b", 11), ("n", 45), ("o", 31), ("w", 13), ("g", 5)] {
-                for (name, flags) in [("Ctrl", NSEvent.ModifierFlags.control), ("Alt", .option), ("Ctrl+Alt", [.control, .option]), ("Ctrl+Shift", [.control, .shift]), ("Alt+Shift", [.option, .shift])] where press(chars, code, flags) { claimed.append("\(name)+\(chars)") }
-            }
-            await wait(0.3)
-            let after = stateKey()
-            report("no menu shortcut claims a Ctrl or Alt chord (they stay the pane's), and nothing changed", claimed.isEmpty && before == after, "claimed=\(claimed) unchanged=\(before == after)")
+            await AgentViewCheck.paneMenus(model: model, win: win, report: report, menuReport: menuReport, wait: wait)
             // The wheel over the pane. The host takes scroll events itself; one upward gesture opens the history, once.
             if let host = (model.primary.engine as? SwiftTermEngine)?.view.superview as? PaneHostView {
                 for dy in [Int32(-6), -6, -6, 3, 2] { if let e = scrollEvent(dy) { host.scrollWheel(with: e) } }
@@ -372,32 +374,7 @@ enum UICheck {
         // View order: Herdr client first, then Agent, then Editor, in the switcher, the Layout menu and Opt+Cmd+1/2/3.
         let order = CenterMode.allCases.map(\.rawValue)
         report("the views are Herdr client, Agent, Editor, in that order", order == ["Herdr client", "Agent", "Editor"], "order=\(order)")
-        let chordMask: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
-        if let layout = NSApp.mainMenu?.items.first(where: { $0.title == "Layout" })?.submenu {
-            let first = Array(layout.items.prefix(3))
-            menuReport("the Layout menu lists the views in that order with Opt+Cmd+1/2/3",
-                   first.map(\.title) == order && first.map(\.keyEquivalent) == ["1", "2", "3"] && first.allSatisfy { $0.keyEquivalentModifierMask.intersection(chordMask) == [.command, .option] },
-                   "items=\(first.map { "\($0.title) [\($0.keyEquivalent)]" })")
-        } else {
-            menuReport("the Layout menu lists the views in that order with Opt+Cmd+1/2/3", false, "no Layout menu")
-        }
-        if let win = Capture.mainWindow() {
-            func optCmd(_ digit: String, _ code: UInt16) async -> Bool {
-                guard let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: ProcessInfo.processInfo.systemUptime,
-                                               windowNumber: win.windowNumber, context: nil, characters: digit, charactersIgnoringModifiers: digit, isARepeat: false, keyCode: code) else { return false }
-                let handled = NSApp.mainMenu?.performKeyEquivalent(with: e) ?? false
-                await wait(0.4)     // the menu runs its action on a later turn of the run loop
-                return handled
-            }
-            let h1 = await optCmd("1", 18); let m1 = model.mode, running1 = model.fallback.running
-            let h2 = await optCmd("2", 19); let m2 = model.mode
-            let h3 = await optCmd("3", 20); let m3 = model.mode
-            menuReport("Opt+Cmd+1 is the Herdr client, Opt+Cmd+2 the Agent view and Opt+Cmd+3 the Editor; the shortcut does not attach the client",
-                   h1 && m1 == .herdr && !running1 && h2 && m2 == .agent && h3 && m3 == .editor, "handled=\(h1)/\(h2)/\(h3) modes=\(m1.rawValue)/\(m2.rawValue)/\(m3.rawValue) clientRunning=\(running1)")
-            _ = await optCmd("2", 19)
-            await until { model.mode == .agent && model.primary.state == .live }
-            menuReport("Opt+Cmd+2 brings the Agent view and its stream back", model.mode == .agent && model.primary.state == .live, "mode=\(model.mode.rawValue) state=\(model.primary.state)")
-        }
+        await AgentViewCheck.viewMenus(model: model, menuReport: menuReport, wait: wait)
         if !menusHaveAgentView { model.mode = .agent; await wait(2) }     // the Opt+Cmd+2 steps above were skipped: go back to the Agent view by hand
         await AgentViewCheck.runOn(model: model, report: report, wait: wait)
         await wait(2)
@@ -565,6 +542,9 @@ enum UICheck {
         await WatchSoloCheck.run(model: model, report: report, wait: wait)
         await WatchHiddenSendCheck.run(model: model, report: report, wait: wait)
         await DictationCheck.run(model: model, report: report, wait: wait)
+        await NewestAskKeyCheck.run(model: model, report: report, wait: wait)
+        await MemoryLineCheck.run(model: model, report: report, wait: wait)
+        await PrivacyPromptCheck.run(model: model, report: report, wait: wait)
         await WatchSoloWiderCheck.run(model: model, report: report, wait: wait)
         await WatchResizeCheck.run(model: model, report: report, wait: wait)
         await FileRefCheck.run(model: model, report: report, wait: wait)
@@ -631,30 +611,7 @@ enum UICheck {
         await EnterChoiceCheck.run(model: model, report: report, wait: wait)
         await PermissionPromptCheck.run(model: model, report: report, wait: wait)
         await TruthCheck.run(model: model, report: report, wait: wait)
-        // The menus SwiftUI built from the commands, with their shortcuts.
-        var chords = 0
-        var offenders: [String] = []
-        func audit(_ i: NSMenuItem) {
-            guard !i.keyEquivalent.isEmpty else { return }
-            let f = i.keyEquivalentModifierMask
-            if f.contains(.function) || i.keyEquivalent.unicodeScalars.contains(where: { $0.value >= 0xF000 }) { return }        // the system's own Fn items (Start Dictation, Emoji & Symbols)
-            chords += 1
-            var m: KeyModifiers = []
-            if f.contains(.command) { m.insert(.command) }
-            if f.contains(.control) { m.insert(.control) }
-            if f.contains(.option) { m.insert(.option) }
-            if f.contains(.shift) { m.insert(.shift) }
-            if ![.app, .toggleFocus].contains(KeyRule.route(KeyChord(i.keyEquivalent, m))) { offenders.append("\(i.title) [\(i.keyEquivalent)]") }
-        }
-        func dump(_ m: NSMenu, _ indent: String) {
-            for i in m.items where !i.isSeparatorItem {
-                audit(i)
-                let key = i.keyEquivalent.isEmpty ? "" : " [\(i.keyEquivalentModifierMask.contains(.control) ? "^" : "")\(i.keyEquivalentModifierMask.contains(.option) ? "~" : "")\(i.keyEquivalentModifierMask.contains(.shift) ? "$" : "")\(i.keyEquivalentModifierMask.contains(.command) ? "@" : "")\(i.keyEquivalent)]"
-                if let sub = i.submenu, !["Services"].contains(i.title) { print("ui-check: menu \(indent)\(i.title)"); dump(sub, indent + "  ") } else { print("ui-check: menu \(indent)\(i.title)\(key)\(i.isEnabled ? "" : " (disabled)")") }
-            }
-        }
-        if let main = NSApp.mainMenu { dump(main, "") }
-        report("every menu shortcut carries Command (Ctrl and Alt chords stay the pane's)", chords > 0 && offenders.isEmpty, "shortcuts=\(chords) offenders=\(offenders)")
+        shortcutAudit(report: report)
         print("ui-check: done")
         model.shutdown(); NSApplication.shared.terminate(nil)
     }

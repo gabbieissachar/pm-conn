@@ -3,12 +3,12 @@
 // It exists because a real Herdr lab session needs a running default session (the lab helper's tripwire), which is not always
 // there, and because anything that writes to a pane must never be tried on the live one. It speaks the same
 // wire shapes Herdr 0.9.5 does for the calls Conn makes (checked against a read-only probe of a real session):
-//   JSON API on <dir>/<session>/herdr.sock: ping, session.snapshot, events.subscribe, pane.read, pane.send_input, pane.send_keys
+//   JSON API on <dir>/<session>/herdr.sock: ping, session.snapshot, events.subscribe, pane.read, pane.process_info, pane.send_input, pane.send_keys
 //   (`pane.send_keys` takes `{pane_id, keys: [..]}` as Herdr 0.9.5's bundled API schema says; Herdr validates every key before it writes any, and so does this)
 //   pane stream on <dir>/<session>/stream.sock, relayed by `FakeHerdr cli ... terminal session observe`
 //   `FakeHerdr cli --session S status --json`
 // Test-only control calls start with "fake.": set_state, add_pane, set_session, set_screen, set_protocol, mark, dump, stall, set_harness, set_key_behavior (also `devin`), set_snapshot_shape, set_focus,
-// outage, return_panes.
+// outage, return_panes, set_pid.
 // Like real Herdr, each agent record carries `state_change_seq` (one counter for the whole session; a pane takes the next number when its state changes)
 // and `completion_seq` (set when work completed: the pane went to `done`, or from `working` to `idle`; cleared when it works or is blocked again).
 import Foundation
@@ -72,6 +72,8 @@ public final class FakeHerdrServer: @unchecked Sendable {
         /// After `fake.outage`, a pane whose agent has not reported again: it stays in the session but is not in `agents` and reads `agent: null, unknown`,
         /// as the panes of a real Herdr do after a restart. `fake.return_panes` clears it.
         var detached = false
+        /// The pid `pane.process_info` names as the pane's shell (`fake.set_pid`); nil answers null, as real Herdr does for a pane it has no shell for.
+        var shellPID: Int?
         init(id: String, workspace: String, tab: String, label: String, state: AgentState, rows: Int) {
             self.id = id; self.workspace = workspace; self.tab = tab; self.label = label; self.state = state
             lines = Array(repeating: "", count: rows)
@@ -329,6 +331,11 @@ public final class FakeHerdrServer: @unchecked Sendable {
                 var text = rows.joined(separator: "\n")
                 if !ansi { text = text.replacingOccurrences(of: "\u{1b}\\[[0-9;]*[A-Za-z]", with: "", options: .regularExpression) }
                 reply(["result": ["type": "pane_read", "read": ["pane_id": p.id, "source": source, "format": ansi ? "ansi" : "text", "text": text, "revision": rev, "truncated": false]]])
+            case "pane.process_info":
+                guard let p = pane(params["pane_id"] as? String) else { fail("pane_not_found", "no such pane"); continue }
+                lock.lock(); let shell = p.shellPID; lock.unlock()
+                // Shaped like `PaneProcessInfo` in `herdr api schema --json`: the pane, its shell, the foreground group (none here) and the tty.
+                reply(["result": ["type": "pane_process_info", "process_info": ["pane_id": p.id, "shell_pid": shell.map { $0 as Any } ?? NSNull(), "foreground_process_group_id": NSNull(), "foreground_processes": [Any](), "tty": NSNull()]]])
             case "pane.send_input":
                 guard let p = pane(params["pane_id"] as? String) else { fail("pane_not_found", "no such pane"); continue }
                 let text = params["text"] as? String ?? ""
@@ -416,6 +423,11 @@ public final class FakeHerdrServer: @unchecked Sendable {
                 p.frozen = (params["freeze"] as? Bool) ?? true
                 lock.unlock()
                 lock.broadcast()
+                reply(["result": ["type": "ok"]])
+            case "fake.set_pid":
+                // The shell pid `pane.process_info` answers for a pane (a test names a process it knows); absent or null makes it answer null.
+                guard let p = pane(params["pane_id"] as? String) else { fail("pane_not_found", "no such pane"); continue }
+                lock.lock(); p.shellPID = params["pid"] as? Int; lock.unlock()
                 reply(["result": ["type": "ok"]])
             case "fake.set_session":
                 guard let p = pane(params["pane_id"] as? String) else { fail("pane_not_found", "no such pane"); continue }

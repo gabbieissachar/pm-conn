@@ -5,6 +5,7 @@
 // Host, and a page asked for by a script rather than a tab is refused. It also answers a POST by the guard's rules (`guard.js`: a Host that
 // names loopback, a Fetch-Metadata of same-origin or none, an `Origin` equal to its own origin, a JSON content type, the token, a body within
 // the route's cap) so a test of the native reader's writer proves what the real guard would, and a GET of any route a test put in `routes`.
+// A `send` or `upload` that names a machine is answered by `FakeFarNode`, unless the test set an answer for that route.
 // It records every request. It writes no file.
 import Foundation
 import Network
@@ -62,6 +63,7 @@ final class FakeReaderServer: @unchecked Sendable {
     private var _holdFar = false
     private var _postDelay: Double = 0
     private var _held: [NWConnection] = []
+    private var _far = FakeFarNode()
 
     init(folder: URL) { self.folder = folder }
 
@@ -135,6 +137,12 @@ final class FakeReaderServer: @unchecked Sendable {
     /// The body of every POST that reached a handler, in order (a test's own data, in memory).
     var postBodies: [Data] { lock.withLock { _bodies } }
     var posts: [Seen] { seen.filter { $0.method == "POST" } }
+    /// What the next far sends meet, in order; with none left, they are delivered.
+    func farFates(_ fates: [FakeFarNode.Fate]) { lock.withLock { _far.fates = fates } }
+    /// What was typed into the far pane.
+    var farTyped: [FakeFarNode.Typed] { lock.withLock { _far.typed } }
+    /// The machine no longer has the photos it saved.
+    func farLosesPhotos(_ machine: String) { lock.withLock { _far.losePhotos(machine) } }
 
     var seen: [Seen] { lock.withLock { _seen } }
     var pageFetches: Int { seen.filter { $0.path == Self.livePath + "index.html" }.count }
@@ -197,6 +205,12 @@ final class FakeReaderServer: @unchecked Sendable {
                 _bodies.append(requestBody)
                 if _dropPosts { return (-1, [], Data()) }
                 if _holdPosts { return (-2, [], Data()) }
+                if route == "send" || route == "upload", _postAnswers[route] == nil,
+                   let json = (try? JSONSerialization.jsonObject(with: requestBody)) as? [String: Any], json["machine"] != nil {
+                    let far = route == "send" ? _far.answer(json) : _far.upload(json)
+                    guard let st = far.status else { return (-1, [], Data()) }
+                    return (st, ["Content-Type: application/json"], (try? JSONSerialization.data(withJSONObject: far.body)) ?? Data())
+                }
                 let (st, b) = _postAnswers[route] ?? (200, Data("{\"status\":\"ok\"}".utf8))
                 return (st, ["Content-Type: application/json"], b)
             }
@@ -256,7 +270,7 @@ final class FakeReaderServer: @unchecked Sendable {
         }
         if status == -2 { lock.withLock { _held.append(c) }; return }
         if status < 0 { c.cancel(); return }
-        let reason = [200: "OK", 302: "Found", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 413: "Payload Too Large", 415: "Unsupported Media Type", 500: "Internal Server Error", 502: "Bad Gateway"][status] ?? "Status"
+        let reason = [200: "OK", 302: "Found", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict", 413: "Payload Too Large", 415: "Unsupported Media Type", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout"][status] ?? "Status"
         var out = Data("HTTP/1.1 \(status) \(reason)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\(extra.map { $0 + "\r\n" }.joined())\r\n".utf8)
         out.append(body)
         let answer = { c.send(content: out, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in c.cancel() }) }

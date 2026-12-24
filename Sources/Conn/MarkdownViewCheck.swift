@@ -123,7 +123,7 @@ enum MarkdownViewCheck {
         guard let win = Capture.mainWindow() else { report("the markdown checks need a window", false, "no window"); return }
         setvbuf(stdout, nil, _IOLBF, 0)        // one line at a time, so a crash leaves the last step it reached in the output
         let ed = model.editor
-        let saved = (mode: model.mode, sidebar: model.sidebarVisible, explorer: model.explorerVisible, appearance: model.appearance, contents: ed.markdownContentsShown, web: model.showWeb)
+        let saved = (mode: model.mode, sidebar: model.sidebarVisible, explorer: model.explorerVisible, explorerWidth: model.explorerWidth, appearance: model.appearance, contents: ed.markdownContentsShown, web: model.showWeb)
         let pb = NSPasteboard(name: NSPasteboard.Name("dev.local.conn.markdown-check.\(UUID().uuidString)"))
         let savedPB = MarkdownViewBox.pasteboard, savedOpen = MarkdownViewBox.openExternal, savedFetch = MarkdownViewBox.fetchRemote
         var opened: [URL] = [], fetched: [URL] = []
@@ -133,7 +133,7 @@ enum MarkdownViewCheck {
         ed.pasteboard = pb
         defer {
             MarkdownViewBox.pasteboard = savedPB; MarkdownViewBox.openExternal = savedOpen; MarkdownViewBox.fetchRemote = savedFetch; ed.pasteboard = .general
-            model.mode = saved.mode; model.sidebarVisible = saved.sidebar; model.explorerVisible = saved.explorer; model.appearance = saved.appearance; ed.markdownContentsShown = saved.contents; model.showWeb = saved.web
+            model.mode = saved.mode; model.sidebarVisible = saved.sidebar; model.explorerVisible = saved.explorer; model.explorerWidth = saved.explorerWidth; model.appearance = saved.appearance; ed.markdownContentsShown = saved.contents; model.showWeb = saved.web
             // The check ends the process right after this: the window's own settings (the sidebar and Explorer were shown and hidden above) are written out now, so a check that ran after this one
             // never starts with the sidebar the markdown check left hidden.
             AppModel.defaults.synchronize()
@@ -461,7 +461,8 @@ enum MarkdownViewCheck {
 
         // MARK: widths and appearance
         ed.openFromOutside([long]); await until { box.displayedDoc == ed.current?.id && box.headings.count > 0 }
-        model.sidebarVisible = true; model.explorerVisible = true
+        // The Explorer at its default width: a width the test settings kept from an earlier or killed run would change the column this step measures.
+        model.sidebarVisible = true; model.explorerVisible = true; model.explorerWidth = ExplorerLayout.defaultWidth
         win.setContentSize(NSSize(width: 1000, height: 640)); await wait(1.0)
         let narrowWeb = Double(box.webView.frame.width)
         let narrowRule = MarkdownLayout.contents(columnWidth: narrowWeb)

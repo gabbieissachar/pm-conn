@@ -634,6 +634,14 @@ final class WebBox: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelega
     func show(address url: URL) {
         let url = addressMap(url)
         moveSeq += 1
+        // A fixture page is a file, and a file load takes no fragment: the page is loaded, then the fragment is put in its address, as a pin does (`loadFragmentNow`).
+        if fixtureDir != nil, url.isFileURL, let fragment = url.fragment {
+            var c = URLComponents(url: url.absoluteURL, resolvingAgainstBaseURL: true)
+            c?.fragment = nil
+            pendingHash = fragment
+            load(c?.url ?? url)
+            return
+        }
         if fixtureDir == nil, (samePageIgnoringPin ? WebLinkPolicy.samePageIgnoringFragmentAndPin(url, webView.url) : WebLinkPolicy.samePageIgnoringFragment(url, webView.url)), phase == .ready {
             if !ReaderPage.movesInPlace(live: reloadsOnMove, shown: shownSession, to: url.fragment) { loadFragment(url.fragment ?? ""); return }
             let h = (url.fragment ?? "").replacingOccurrences(of: "'", with: "")
@@ -763,6 +771,12 @@ final class WebHub {
     let resourceDir: URL?
     private(set) var readerBox: WebBox?
     private(set) var organizerBox: WebBox?
+    private var madeFarReaderBox: WebBox?
+    /// The Reader column's second view: the lite page, for a conversation of another machine, which the embedded page does not list (README "Machines"). Made when one is first shown.
+    var farReaderBox: WebBox {
+        if let b = madeFarReaderBox { return b }
+        let b = make(.reader, far: true); madeFarReaderBox = b; return b
+    }
     /// A link in one pane points at the other: the app switches tabs and has the box show the address.
     var onShowPane: ((WebKind, URL) -> Void)?
     /// A click on a file in a reader page (the Reader column or a Watch column): the page's `data-path`, unchecked.
@@ -776,8 +790,8 @@ final class WebHub {
     /// The app's dictation controller: every reader page this hub makes (the Reader pane, a Watch column) gets a mic from it. nil: none (a check's own hub).
     var dictation: DictationController?
 
-    /// The Reader view on the reader's live page (the lite page: one conversation loaded at a time) instead of the 86 MB embedded page. Off by default (`ReaderPage.flag`, README "The Reader view on
-    /// the live page"); read once at launch. With it off nothing here changes: the Reader pane loads the embedded page's address, as ever, and a link into it is shown as given.
+    /// The Reader view on the reader's live page (the lite page: one conversation loaded at a time) instead of the 86 MB embedded page. With nothing set it is on only when the reader has links
+    /// (`ReaderPage.flag`, README "The Reader view on the live page"); read once at launch. With it off nothing here changes: the Reader pane loads the embedded page's address, as ever, and a link into it is shown as given.
     let livePage: Bool
 
     init(fixture: Bool, resourceDir: URL?, readerURL: URL? = nil, livePage: Bool = false) { self.fixture = fixture; self.resourceDir = resourceDir; self.readerURL = readerURL; self.livePage = livePage }
@@ -807,21 +821,21 @@ final class WebHub {
     /// The web view of this kind if one was already made, else nil. It never makes one: the link ladder asks about a page without loading it.
     func existingBox(_ kind: WebKind) -> WebBox? { kind == .reader ? readerBox : organizerBox }
 
-    private func make(_ kind: WebKind) -> WebBox {
-        let box = WebBox(kind: kind, baseURL: baseURL(kind), fixtureDir: fixture ? resourceDir : nil)
+    private func make(_ kind: WebKind, far: Bool = false) -> WebBox {
+        let box = WebBox(kind: kind, baseURL: far ? liteBaseURL : baseURL(kind), fixtureDir: fixture ? resourceDir : nil)
         box.paneAddresses = { [weak self] in
             guard let self = self else { return [:] }
             return Dictionary(uniqueKeysWithValues: WebKind.allCases.map { ($0.rawValue, self.baseURL($0)) })
         }
         box.showInPane = { [weak self] k, url in self?.onShowPane?(k, url) }
-        if kind == .reader, livePage { box.addressMap = { ReaderPage.live($0) }; box.reloadsOnMove = true; box.samePageIgnoringPin = true }
+        if kind == .reader, livePage || far { box.addressMap = { ReaderPage.live($0) }; box.reloadsOnMove = true; box.samePageIgnoringPin = true }
         box.onFileRef = { [weak self] path in self?.onFileRef?(path) }
         box.onReplyPanel = { [weak self] c in self?.onReplyPanel?(c) }
         if kind == .reader, let d = dictation { box.attachDictation(d) }
         return box
     }
 
-    var allBoxes: [WebBox] { [readerBox, organizerBox].compactMap { $0 } }
+    var allBoxes: [WebBox] { [readerBox, madeFarReaderBox, organizerBox].compactMap { $0 } }
 
     /// The web views of the lite pages (a Watch view's columns) that show pages of the reader's server while Watch is on. nil: Watch is
     /// off, so Conn may load the full Reader page itself to ask. A list, even an empty one: Watch is on, and Conn asks these views (and

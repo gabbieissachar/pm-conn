@@ -1,23 +1,20 @@
 # Builds Conn and runs its tests on GitHub's own standard runners, which are free for a public repository. No secret is used, the token only reads, and nothing runs on a machine of ours.
 # The Macs are Intel ones unless a run by hand asks otherwise: GitHub has them free within minutes, and an Apple silicon one often not at all.
 # Each job skips itself in a private repository, where the minutes of a macOS runner are paid for. A private copy that merges this one has this file too.
+# The checks inside the running app are a workflow of their own, ui.yml.
 name: CI
 
 on:
   push:
     # `check/` is the way onto main without a pull request: push the commit there, and push the same commit to main when the checks are green.
     # A run started by hand does not count for that: GitHub's rule on main leaves the checks of a workflow_dispatch run out.
-    branches: [main, 'check/**']
+    # Not main itself: that rule lets no commit onto main that has not passed here, so a run there would do the same work again.
+    branches: ['check/**']
   pull_request:
   workflow_dispatch:
     inputs:
-      ui_check:
-        description: Also run the checks inside the running app, on this kind of Mac (Apple silicon, macos-26, is twice as fast there)
-        type: choice
-        options: ['no', macos-26, macos-26-intel]
-        default: 'no'
       mac:
-        description: The kind of Mac for the other jobs. An Apple silicon one (macos-26) is often not free, and GitHub then cancels the job
+        description: The kind of Mac. An Apple silicon one (macos-26) is often not free, and GitHub then cancels the job
         type: choice
         options: [macos-26-intel, macos-26]
         default: macos-26-intel
@@ -122,30 +119,3 @@ jobs:
         with:
           persist-credentials: false
       - run: bash tools/ci-tests.sh shaped
-
-  ui:
-    name: Checks inside the app
-    if: ${{ !github.event.repository.private && github.event_name == 'workflow_dispatch' && inputs.ui_check != 'no' }}
-    # On Apple silicon the build and the checks take about 40 minutes. An Intel Mac needs 40 for the build alone and did not finish the checks in 45.
-    runs-on: ${{ inputs.ui_check || 'macos-26' }}
-    timeout-minutes: 150
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: ./build.sh
-      # The app ends with 0 also when a check failed, so its own lines are the judge. A run that hangs is ended after 90 minutes and fails for want of its last line.
-      # A machine with no trackpad always shows its scroll bars. The checks measure the app as a MacBook draws it.
-      - name: Scroll bars that show while scrolling
-        run: defaults write -g AppleShowScrollBars -string WhenScrolling
-      - name: The checks inside the app
-        run: |
-          log="$RUNNER_TEMP/ui.log"; start=$(date +%s)
-          CONN_TEST_DEFAULTS=ci ./run.sh --fixture --ui-check > "$log" 2>&1 & app=$!
-          ( sleep 5400; pkill -x Conn; kill $app ) >/dev/null 2>&1 &
-          wait $app || true
-          echo "ended after $(( $(date +%s) - start )) seconds; lines: $(grep -c '^ui-check:' "$log"), failed: $(grep -c '^ui-check: FAIL' "$log")"
-          grep -E '^ui-check: (FAIL|SKIP|done)' "$log" || true
-          tail -15 "$log"
-          grep -q '^ui-check: done' "$log" && ! grep -q '^ui-check: FAIL' "$log"

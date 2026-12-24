@@ -20,6 +20,13 @@ import ConnCore
         }
     }
 
+    @Test func theRightCommandKeyAloneIsAnAppKeyBecauseItCarriesCommand() {
+        // Dictation's lone key (README "Dictation in the reader's text boxes"): its own events carry the Command flag, so by rule 1 it is an app key, never a pane's.
+        #expect(KeyRule.isAppChord([.command]))
+        #expect(KeyRule.route(KeyChord("rightcommand", [.command])) == .app)
+        #expect(KeyRule.route(KeyChord("", [.command])) == .app)
+    }
+
     @Test func plainAndShiftOnlyKeysBelongToTheFocusedView() {
         #expect(KeyRule.route(KeyChord("a")) == .pane)
         #expect(KeyRule.route(KeyChord("a", [.shift])) == .pane)

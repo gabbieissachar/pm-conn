@@ -71,6 +71,7 @@ extension AppModel {
         // Slice D2 (ROADMAP N137): the @ list reads the reader's registered sessions (a read, so it does not follow the writes switch; a fixture launch plugs a stand-in, so no check
         // reaches the reader). Photos upload through the writer, so the uploader comes and goes with the writes switch: it is part of what `WritesKit` builds.
         bar.registered = config.fixture ? FixtureRegisteredSessions(Self.fixtureRegisteredSessions) : (nativeReader.source as? ReaderRouteSource).map { ReaderRegisteredSessions(routes: $0) }
+        BarDictationSurface.plug(into: bar, controller: dictation)  // D3
         nativeReader.bar = bar
         // The answer sheet sends through the bar's sender and gate and keeps its picks in the same preferences, in a namespace of their own (slice D4).
         nativeReader.answerSheet.useStorage(SheetPickStorage(defaults: defaults))
@@ -116,6 +117,7 @@ extension AppModel {
         // The column's bar follows the Reader column's sender and uploader (writes turned off or on while the column is open), and its Turn on turns the Reader column's writes on (slice Q1).
         column.followSender(of: reader)
         column.onTurnOn = { [weak self] in self?.setNativeReaderWrites(true) }
+        BarDictationSurface.plug(into: column, controller: dictation)  // D3
         return column
     }
 
@@ -228,7 +230,7 @@ extension AppModel {
         readerWarmer = warmer
         let beat = { [weak self] in
             guard let self else { return }
-            let list = NativeReader.warmList(agents: self.fleet.rows.map { self.readerSession(for: $0) }, starred: self.stars.order)
+            let list = NativeReader.warmList(agents: self.fleet.rows.map { self.isOnAnotherMachine($0) ? nil : self.readerSession(for: $0) }, starred: self.stars.order)
             let skip = self.nativeReader.session, columns = self.watch.useNativeColumns()
             Task.detached(priority: .utility) { await warmer.warm(sessions: list, skip: skip, columns: columns) }
         }

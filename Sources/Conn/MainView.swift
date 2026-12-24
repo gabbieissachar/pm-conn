@@ -278,7 +278,7 @@ struct WebColumn: View {
 /// before, which read as this agent's transcript.
 struct NoTranscriptNotice: View {
     let agentName: String
-    /// The machine the agent runs on, when it is not the first one: its conversations are not on this Mac's reader (slice H5), which is not a fault.
+    /// The machine the agent runs on, when it is not the first one: the reader's list does not hold its conversation (no link, or not yet), which is not a fault.
     var machine: String? = nil
 
     var body: some View {
@@ -405,10 +405,10 @@ struct WebTabsColumn: View {
             Divider()
             // While Watch is on this column is on its way out (it may draw once more); it must not make the reader's web view, which a Watch that never loaded it does not have.
             if !app.watchOn {
-                // The native reader, when its setting is on (README "The native reader"): the web page is never made for this tab.
+                // The native reader, when its setting is on (README "The native reader"): this tab then makes a web page only for another machine's conversation.
                 if app.webTab == .reader, let view = app.ext.readerColumn { view }
-                else if app.nativeReaderOn && app.webTab == .reader { NativeReaderColumn(model: app.nativeReader) }
-                else { WebColumn(box: app.web.box(app.webTab)) }
+                else if app.nativeReaderOn && app.webTab == .reader && !app.readerShowsFar { NativeReaderColumn(model: app.nativeReader) }
+                else { WebColumn(box: app.webTab == .reader ? app.readerColumnBox : app.web.box(app.webTab)) }
             }
         }
     }
@@ -517,6 +517,40 @@ struct StatusBar: View {
             }
         case .fixture, .connecting:
             EmptyView()
+        }
+    }
+}
+
+/// The memory line (README "The memory line in the status bar"): under memory pressure, a strip of its own above the status bar says which agents hold the most and how much swap is in use. A strip and
+/// not an item in the bar, because the bar's items already fill it and the names are the point. Amber under a warning or high swap, red when critical, plain once it has eased; nothing when there is no line.
+struct MemoryLineStrip: View {
+    @ObservedObject var watch: MemoryLineWatch
+    /// Privacy mode: the strip keeps the reason and the swap and leaves the agents' names out.
+    var privacy = false
+
+    var body: some View {
+        if let line = watch.line {
+            VStack(spacing: 0) {
+                HStack(spacing: Space.sm) {
+                    Image(systemName: line.reason == .eased ? "checkmark.circle" : "exclamationmark.triangle.fill").font(.system(size: 11))
+                    Text(watch.displayText(for: line, privacy: privacy)).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: 11)).foregroundStyle(color(line.reason))
+                .padding(.horizontal, 12).frame(height: 24)
+                .background(color(line.reason).opacity(line.reason == .eased ? 0 : 0.12))
+                .help(watch.tooltip(for: line, privacy: privacy))
+                .accessibilityIdentifier("status-memory-line")
+                Divider()
+            }
+        }
+    }
+
+    private func color(_ r: MemoryLineReason) -> Color {
+        switch r {
+        case .critical: return .red
+        case .warning, .swap: return .orange
+        case .eased: return .secondary
         }
     }
 }
@@ -716,6 +750,7 @@ struct MainView: View {
                         }
                     }
                     Divider()
+                    MemoryLineStrip(watch: app.memoryLine, privacy: app.privacy)
                     StatusBar()
                 }
             }

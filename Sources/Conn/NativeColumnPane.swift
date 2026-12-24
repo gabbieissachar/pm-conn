@@ -105,5 +105,7 @@ struct NativeWatchPane: View {
             if app.privacy { Rectangle().fill(Color(nsColor: .windowBackgroundColor)); Label("Privacy mode", systemImage: "eye.slash").foregroundStyle(.secondary) }
         }
         .accessibilityIdentifier("watch-native-pane")
+        // Privacy covers the bar and its mic too: dictation must not go on under it.
+        .onChange(of: app.privacy, initial: true) { _, on in pane.model.bar?.dictation?.covered = on }
     }
 }

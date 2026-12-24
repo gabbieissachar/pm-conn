@@ -79,12 +79,20 @@ extension AppModel {
 
     /// Whether the stop control is offered for this agent: sending is on for its machine and Herdr reports the agent working. (The gate still decides on the click;
     /// this only keeps a button off rows it could never act on.)
-    func canStop(_ agent: Agent) -> Bool { writesEnabled(for: agent.id) && agent.state == .working && controls.pending(for: agent.id) == nil }
+    func canStop(_ agent: Agent) -> Bool { writesEnabled(for: agent.id) && controlState(agent).state == .working && controls.pending(for: agent.id) == nil }
 
     /// Whether the answer strip is offered for this agent: it needs the captain (Herdr says blocked, or Conn read a permission prompt off its screen) and sending is on.
     /// With sending off the strip still shows, locked, with the way to turn it on.
-    func showsAnswerStrip(_ agent: Agent) -> Bool { agent.state == .blocked }
-    func canAnswer(_ agent: Agent) -> Bool { writesEnabled(for: agent.id) && agent.state == .blocked && !privacy }
+    /// An agent shown as needing you only because its command waits on a macOS privacy dialog (`PrivacyPromptWatch`) has no text prompt: no key typed into its pane answers a dialog macOS draws, and a key
+    /// that reached the running command would be typed into it. Such a row has no answer strip. (An agent Herdr itself calls blocked, or whose permission prompt Conn read off its screen, keeps its strip.)
+    private func waitsOnMacOSOnly(_ agent: Agent) -> Bool {
+        isWaitingOnMacOS(agent) && !isPermissionPrompt(agent) && machine(agent.machine)?.store.snapshot.agent(agent.pane)?.state != .blocked
+    }
+    /// The agent as the controls judge it: Herdr's own word for a row that is marked only because a log line said its command waits on a macOS prompt (a mark from a heuristic must not take away the
+    /// stop control, or give an answer key to an agent that has no text prompt), the sidebar's overlaid state for every other row (a permission prompt Conn read off the pane's own screen is an answer to give).
+    func controlState(_ agent: Agent) -> Agent { waitsOnMacOSOnly(agent) ? (machine(agent.machine)?.store.snapshot.agent(agent.pane) ?? agent) : agent }
+    func showsAnswerStrip(_ agent: Agent) -> Bool { controlState(agent).state == .blocked }
+    func canAnswer(_ agent: Agent) -> Bool { writesEnabled(for: agent.id) && controlState(agent).state == .blocked && !privacy }
 
     /// The pane of `machine` whose answer strip is on screen and unlocked, the one its watch reads for the option Enter would pick.
     func enterChoicePane(on machine: MachineID) -> String? {
@@ -113,7 +121,7 @@ extension AppModel {
     /// the main thread. Everything is the agent's own machine's: its policy, its session and its client.
     func perform(_ operation: ControlOperation, agent: Agent) {
         let now = Date()
-        let live = fleet.agent(agent.id)
+        let live = fleet.agent(agent.id).map { controlState($0) }
         var l = controls
         guard let m = machine(agent.machine) else {
             l.refuse(operation, agent: agent, session: "", reason: "That agent's machine is not in Conn.", now: now)

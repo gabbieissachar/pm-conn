@@ -124,6 +124,24 @@ enum EditorTabsCheck {
         await Capture.window(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
     }
 
+    /// No chord of the tab items is on another menu item.
+    /// Reads the whole menu bar, so `agent-menus` runs it again on the menus of a launch with the Agent view on.
+    static func keyClash(report: Report) {
+        var chordOwners: [String: [String]] = [:]
+        func walk(_ m: NSMenu) {
+            for i in m.items {
+                if let sub = i.submenu { walk(sub); continue }
+                guard !i.keyEquivalent.isEmpty, !i.keyEquivalentModifierMask.contains(.function), !i.keyEquivalent.unicodeScalars.contains(where: { $0.value >= 0xF000 }) else { continue }
+                let mask = i.keyEquivalentModifierMask.intersection([.command, .option, .shift, .control])
+                chordOwners["\(mask.rawValue):\(i.keyEquivalent.lowercased())", default: []].append(i.title)
+            }
+        }
+        if let main = NSApp.mainMenu { walk(main) }
+        let mine: Set<String> = ["Close All Documents", "Pin Tab", "Unpin Tab", "Move Tab Left", "Move Tab Right"]
+        let clashes = chordOwners.values.filter { $0.count > 1 && !mine.isDisjoint(with: $0) }
+        report("none of the new keys is on another menu item", clashes.isEmpty && chordOwners.values.contains { !mine.isDisjoint(with: $0) }, "clashes=\(clashes) chords=\(chordOwners.count)")
+    }
+
     // MARK: one launch
 
     static func run(model: AppModel, report: Report, wait: Wait) async {
@@ -174,20 +192,7 @@ enum EditorTabsCheck {
                fileTitles.firstIndex(of: "Close Document").map { Array(fileTitles[($0 + 1)...].prefix(3)) } == ["Close All Documents", "Close All Documents to the Left", "Close All Documents to the Right"]
                  && layoutTitles.firstIndex(of: "Previous Editor Tab").map { Array(layoutTitles[($0 + 1)...].prefix(3)) } == ["Pin Tab", "Move Tab Left", "Move Tab Right"],
                "file=\(fileTitles) layout=\(layoutTitles)")
-        // No chord of the new items is on another menu item.
-        var chordOwners: [String: [String]] = [:]
-        func walk(_ m: NSMenu) {
-            for i in m.items {
-                if let sub = i.submenu { walk(sub); continue }
-                guard !i.keyEquivalent.isEmpty, !i.keyEquivalentModifierMask.contains(.function), !i.keyEquivalent.unicodeScalars.contains(where: { $0.value >= 0xF000 }) else { continue }
-                let mask = i.keyEquivalentModifierMask.intersection([.command, .option, .shift, .control])
-                chordOwners["\(mask.rawValue):\(i.keyEquivalent.lowercased())", default: []].append(i.title)
-            }
-        }
-        if let main = NSApp.mainMenu { walk(main) }
-        let mine: Set<String> = ["Close All Documents", "Pin Tab", "Unpin Tab", "Move Tab Left", "Move Tab Right"]
-        let clashes = chordOwners.values.filter { $0.count > 1 && !mine.isDisjoint(with: $0) }
-        report("none of the new keys is on another menu item", clashes.isEmpty && chordOwners.values.contains { !mine.isDisjoint(with: $0) }, "clashes=\(clashes) chords=\(chordOwners.count)")
+        keyClash(report: report)
 
         // MARK: pin
         openAll(); await wait(0.4)

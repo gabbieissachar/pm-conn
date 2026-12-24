@@ -47,7 +47,7 @@ BUILD_NUMBER=$(git rev-list --count HEAD 2>/dev/null || echo 1)
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/fixture" "$APP/Contents/Resources/bin" "$APP/Contents/Resources/markdown"
 install_file ".build/$CONFIG/Conn" "$APP/Contents/MacOS/Conn" 755
 install_file ".build/$CONFIG/FakeHerdr" build/FakeHerdr 755
-for f in fixture-reader.html fixture-lite.html fixture-organizer.html fixture-stars.json fixture-pane-labels.json fixture-glance.json open-asks.json peer-asks.json; do
+for f in fixture-reader.html fixture-sheet.html fixture-lite.html fixture-organizer.html fixture-stars.json fixture-pane-labels.json fixture-glance.json open-asks.json peer-asks.json; do
   install_file "Resources/fixture/$f" "$APP/Contents/Resources/fixture/$f" 644
 done
 # The rendered markdown view of the Editor (README "Markdown files in the Editor"): Conn's own rules and page, and the markdown-it the reader vendors (one copy of it, here read from the reader's folder).

@@ -90,11 +90,12 @@ public struct AgentRowStatus: Equatable, Sendable {
         self.glyph = glyph; self.words = words; self.detail = detail; self.accessibility = accessibility
     }
 
-    /// `promptShown`: the agent is at a permission prompt that Herdr did not call blocked (the overlay already made its state `blocked`).
-    public static func make(agent: Agent, mark: AgentMark, promptShown: Bool, now: Date) -> AgentRowStatus {
+    /// `promptShown`: the agent is at a permission prompt that Herdr did not call blocked (the overlay already made its state `blocked`). `waitsOnMacOS`: its command waits on a macOS
+    /// privacy dialog (the same overlay).
+    public static func make(agent: Agent, mark: AgentMark, promptShown: Bool, waitsOnMacOS: Bool = false, now: Date) -> AgentRowStatus {
         switch mark {
         case .live:
-            let words = promptShown ? "permission prompt" : agent.state.label
+            let words = promptShown ? "permission prompt" : waitsOnMacOS ? PrivacyWords.waiting : agent.state.label
             return AgentRowStatus(glyph: .state(agent.state), words: words, accessibility: words)
         case .quiet(let since):
             let age = AgeText.short(now.timeIntervalSince(since))

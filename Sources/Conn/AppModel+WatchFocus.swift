@@ -15,7 +15,7 @@ extension AppModel {
         // What began the run a hidden session finished: a watcher alert's turn is not a reply waiting. The reader's glance feed says (an extension's column is not in it); it is read afresh, because
         // the feed is rebuilt a moment after a log changes and the end of a run is looked at once a second while it has not caught up.
         watch.startedBy = { [weak self] session, since in
-            guard let self = self, !self.ext.ownsColumn(session) else { return .unknown }
+            guard let self = self, !self.ext.ownsColumn(session), self.farSessions.conversation(session) == nil else { return .unknown }
             self.stars.refresh()
             return self.stars.starts.start(of: session, since: since)
         }

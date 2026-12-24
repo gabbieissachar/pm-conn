@@ -18,7 +18,7 @@ import WebKit
 import ConnCore
 import ConnDictation
 
-private struct StandInPass: CleanupPass {
+struct StandInPass: CleanupPass {
     let id: CleanupPassID
     let title: String
     let answer: @Sendable (String) throws -> String
@@ -30,13 +30,13 @@ private struct StandInPass: CleanupPass {
     }
 }
 
-private struct NoKeychain: KeychainReading {
+struct NoKeychain: KeychainReading {
     func exists(service: String, account: String) -> Bool { false }
     func read(service: String, account: String) -> String? { nil }
 }
 
 /// A recorded clip as the audio source that counts its starts and stops, so a check can say the source's `stop()` ran (the call that closes the real microphone).
-private final class CountingSource: DictationAudioSource, @unchecked Sendable {
+final class CountingSource: DictationAudioSource, @unchecked Sendable {
     private let inner: FileAudioSource
     private let lock = NSLock()
     private var starts = 0, stops = 0, last = ""
@@ -52,14 +52,20 @@ private final class CountingSource: DictationAudioSource, @unchecked Sendable {
     func stop() { lock.withLock { stops += 1; last = "stop" }; inner.stop() }
 }
 
-private final class SourceLog: @unchecked Sendable {
+/// A source that cannot start because the microphone is off for Conn: the engine reports it as the "cannot use the microphone" failure. No microphone is opened.
+private final class DeniedSource: DictationAudioSource, @unchecked Sendable {
+    func start(deliver: @escaping @Sendable (AVAudioPCMBuffer) -> Void, ended: @escaping @Sendable () -> Void) async throws { throw DictationAudioError.microphoneDenied }
+    func stop() {}
+}
+
+final class SourceLog: @unchecked Sendable {
     var all: [CountingSource] = []
 }
 
 @MainActor
 enum DictationCheck {
     /// A clip of `text` made with `say` (16 kHz mono WAV) in a temporary folder of this process.
-    private static func clip(_ text: String, voice: String, name: String) -> URL? {
+    static func clip(_ text: String, voice: String, name: String) -> URL? {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("conn-dictation-check-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("\(name).wav")
@@ -72,15 +78,32 @@ enum DictationCheck {
         return p.terminationStatus == 0 ? url : nil
     }
 
-    private static func seconds(_ url: URL) -> Double {
+    static func seconds(_ url: URL) -> Double {
         guard let f = try? AVAudioFile(forReading: url) else { return 0 }
         return Double(f.length) / f.processingFormat.sampleRate
     }
 
     /// A key event. `at` is its own time (the machine tells a tap from a hold by the events' times, so a check gives them exactly); now when it is not given.
-    private static func key(_ type: NSEvent.EventType, _ code: UInt16, _ chars: String, flags: NSEvent.ModifierFlags, repeats: Bool = false, at: TimeInterval? = nil) -> NSEvent? {
+    static func key(_ type: NSEvent.EventType, _ code: UInt16, _ chars: String, flags: NSEvent.ModifierFlags, repeats: Bool = false, at: TimeInterval? = nil) -> NSEvent? {
         NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: at ?? ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
                          characters: chars, charactersIgnoringModifiers: chars, isARepeat: repeats, keyCode: code)
+    }
+
+    /// The right Command key going down or up as the system reports it: a flags-changed event for key code 54, whose device flag 0x10 (the right Command bit) says which Command key it is.
+    private static func rightCommand(down: Bool, at t: TimeInterval, extra: NSEvent.ModifierFlags = []) -> NSEvent? {
+        var raw = extra.rawValue
+        if down { raw |= NSEvent.ModifierFlags.command.rawValue | 0x10 }
+        return NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: raw), timestamp: t, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 54)
+    }
+
+    /// Shift joining the right Command key that is down: a flags-changed event for the left Shift key (code 56), with Command's device flag still set.
+    private static func shiftJoins(at t: TimeInterval) -> NSEvent? {
+        let raw = NSEvent.ModifierFlags.command.rawValue | NSEvent.ModifierFlags.shift.rawValue | 0x10
+        return NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: raw), timestamp: t, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 56)
+    }
+
+    private static func leftClick(at t: TimeInterval) -> NSEvent? {
+        NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [.command], timestamp: t, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
     }
 
     static func run(model: AppModel, report: (String, Bool, String) -> Void, wait: (Double) async -> Void) async {
@@ -202,6 +225,43 @@ enum DictationCheck {
             await wait(0.3)
             return samples
         }
+
+        // 3c. A press needs a box to go into, and the page says whether it has one: yes with its message box shown, no while the box is hidden, yes again after. (The chord and the menu start
+        // only for a page that said yes, so a page with nowhere to put the words never opens the microphone.)
+        let readyAtLoad = controller.isReady(box)
+        _ = await js("(function(){ var d=document.getElementById('dock'); window.__dockShown = d.style.display; d.style.display='none'; document.dispatchEvent(new Event('focusout',{bubbles:true})); return 1 })()")
+        let notReady = await until(3) { !controller.isReady(box) }
+        _ = await js("(function(){ document.getElementById('dock').style.display = window.__dockShown || ''; document.dispatchEvent(new Event('focusout',{bubbles:true})); return 1 })()")
+        let readyAgain = await until(3) { controller.isReady(box) }
+        report("dictation: the page tells Conn whether a press has a box to go into (yes with its message box shown, no while it is hidden, yes again after)", readyAtLoad && notReady && readyAgain,
+               "atLoad=\(readyAtLoad) hidden=\(notReady) again=\(readyAgain)")
+
+        // 3d. The microphone is off for Conn: the note carries an Open System Settings button, a click on it asks Conn once (the check's opener counts; real System Settings is never opened),
+        // a page that was not shown the note cannot ask, the note stays while access is off, and goes when Conn comes back to the front with access on.
+        let savedOpener = controller.openSettings, savedAccess = controller.microphoneAccess
+        var opened = 0
+        controller.openSettings = { opened += 1 }
+        controller.microphoneAccess = { .denied }
+        controller.handle(.openSettings, from: box)
+        let forgedAsk = opened
+        controller.makeSource = { DeniedSource() }
+        controller.beginPress(in: box)
+        let deniedNote = await until(15) { await js("(function(){var b=document.querySelector('#conn-dict-note button'); return b ? b.textContent : ''})()") == "Open System Settings" }
+        let deniedText = await noteText()
+        _ = await js("(function(){var b=document.querySelector('#conn-dict-note button'); b.click(); return 1})()")
+        _ = await until(3) { opened == 1 }
+        controller.recheckMicrophone()
+        await wait(0.3)
+        let stillThere = await noteText()
+        controller.microphoneAccess = { .authorized }
+        controller.recheckMicrophone()
+        let cleared = await until(3) { await noteText().isEmpty }
+        controller.openSettings = savedOpener; controller.microphoneAccess = savedAccess
+        controller.makeSource = { FileAudioSource(url: english, paced: true) }
+        report("dictation: a denied microphone shows its note with an Open System Settings button that asks Conn once, a page not shown the note cannot ask, and the note goes when access is on",
+               forgedAsk == 0 && deniedNote && deniedText.contains("cannot use the microphone") && opened == 1 && stillThere.contains("cannot use the microphone") && cleared && !controller.pressing && controller.settingsRequests >= 1,
+               "forged=\(forgedAsk) button=\(deniedNote) note=\(deniedText) opened=\(opened) stayed=\(!stillThere.isEmpty) cleared=\(cleared)")
+        _ = await until(5) { !controller.pressing }
 
         // 4. A press by the mic button at the end of existing text: live words appear dimmed over the box, settle, and nothing is sent.
         await setBox("Note:")
@@ -421,6 +481,123 @@ enum DictationCheck {
         let pageEscReleased = await releasedSoon()
         report("dictation: Escape in the page cancels hands-free too: the box is given back, the controller lets go and the audio source is stopped",
                onForPageEsc && pageEscOver && !controller.handsFree && pageEscValue == "keep this too" && pageEscReleased, "on=\(onForPageEsc) over=\(pageEscOver) value=\(pageEscValue) released=\(pageEscReleased)")
+
+        // 6f. The key picker (README "Dictation in the reader's text boxes"): the right Command key alone stands in for the chord. Its events carry their own times and the gate's tick is made by hand with
+        // the events' time (no real timer runs), so a tap, a hold and a shortcut are exact. A modifier change is never taken from the app.
+        controller.key = .rightCommand
+        controller.scheduleLoneKeyTick = { _ in }
+        let keySaved = AppModel.defaults.string(forKey: DictationController.keyKey)
+        func lone(_ isDown: Bool, _ at: Double, extra: NSEvent.ModifierFlags = []) -> Bool {
+            guard let e = rightCommand(down: isDown, at: at, extra: extra) else { return false }
+            return DictationController.monitorResult(controller, e) === e
+        }
+        func loneTap(_ at: Double, _ secs: Double = 0.08) -> Bool { let d = lone(true, at); let u = lone(false, at + secs); return d && u }
+        let chordDown = key(.keyDown, 49, " ", flags: chordFlags)!
+        let k0 = controller.presses
+        let chordOff = DictationController.monitorResult(controller, chordDown) === chordDown && controller.presses == k0 && !controller.pressing
+        _ = DictationController.monitorResult(controller, key(.keyUp, 49, " ", flags: chordFlags)!)
+        report("dictation: with the right Command key chosen the choice is saved and the chord does nothing (it passes to the system)", controller.key == .rightCommand && keySaved == "rightCommand" && chordOff, "saved=\(keySaved ?? "nil") chordOff=\(chordOff)")
+        // A tap starts hands-free (its flag changes are not taken); the page says how to stop in the key's words; the next tap stops it.
+        await setBox("Note:")
+        var tk = ProcessInfo.processInfo.systemUptime
+        let loneStart = loneTap(tk)
+        let loneOn = await handsFreeListening()
+        let loneHint = await noteText()
+        let loneStarted = controller.presses == k0 + 1
+        _ = await heard("main")
+        _ = loneTap(tk + 5)
+        let loneOver = await over()
+        let loneValue = (await value()).lowercased()
+        let loneReleased = await releasedSoon()
+        report("dictation: a tap of the right Command key starts hands-free (nothing is taken from the app), the page names the key, and the next tap stops it and lands the words",
+               loneStart && loneOn && loneStarted && loneHint.contains("Right \u{2318}") && loneOver && !controller.handsFree && loneValue.hasPrefix("note: ") && loneValue.contains("main") && loneReleased,
+               "start=\(loneStart) on=\(loneOn) presses=\(controller.presses - k0) hint=\(loneHint) over=\(loneOver) value=\(loneValue) released=\(loneReleased)")
+        // A hold begins when the wait is over and ends at the key's release: push to talk, by the key's own length.
+        await setBox("")
+        tk = ProcessInfo.processInfo.systemUptime
+        _ = lone(true, tk)
+        let notYet = !controller.pressing
+        controller.loneKeyTick(at: tk + 0.249)
+        let stillNot = !controller.pressing
+        controller.loneKeyTick(at: tk + 0.26)
+        let began = await until(10) { controller.pressing } && !controller.handsFree
+        let heldHeard = await heard("main")
+        _ = lone(false, tk + 1.5)
+        let heldOver = await over()
+        let heldValue = (await value()).lowercased()
+        report("dictation: holding the key is push to talk: nothing for the first quarter second, the press begins when the wait is over, and the release lets it land",
+               notYet && stillNot && began && heldHeard && heldOver && !controller.handsFree && heldValue.contains("main"), "notYet=\(notYet) stillNot=\(stillNot) began=\(began) heard=\(heldHeard) over=\(heldOver)")
+        // A shortcut with the key never starts a press: a key or a click or another modifier inside the wait, however long the key is held.
+        await setBox("untouched")
+        let sc0 = controller.presses
+        tk = ProcessInfo.processInfo.systemUptime
+        _ = lone(true, tk)
+        let cmdC = key(.keyDown, 8, "c", flags: [.command], at: tk + 0.1)!
+        let cmdCPassed = DictationController.monitorResult(controller, cmdC) === cmdC
+        controller.loneKeyTick(at: tk + 0.4)
+        _ = lone(false, tk + 0.5)
+        tk += 2
+        _ = lone(true, tk)
+        let click = leftClick(at: tk + 0.05)!
+        let clickPassed = DictationController.monitorResult(controller, click) === click
+        controller.loneKeyTick(at: tk + 0.4)
+        _ = lone(false, tk + 0.6)
+        tk += 2
+        _ = lone(true, tk)
+        let shiftEvent = shiftJoins(at: tk + 0.1)!
+        let shiftPassed = DictationController.monitorResult(controller, shiftEvent) === shiftEvent       // Shift joins: Cmd+Shift is a chord of someone else's
+        controller.loneKeyTick(at: tk + 0.4)
+        _ = lone(false, tk + 0.5)
+        await wait(0.3)
+        let shortcutValue = await value()
+        report("dictation: Cmd+C, a Cmd-click and Cmd+Shift with the key never start a press, and the keys and the click reach the app", cmdCPassed && clickPassed && shiftPassed && controller.presses == sc0 && !controller.pressing && !controller.handsFree && shortcutValue == "untouched",
+               "cmdC=\(cmdCPassed) click=\(clickPassed) presses=\(controller.presses - sc0) value=\(shortcutValue)")
+        // Another key after the press began (held longer than the wait) takes the press back and the box is left as it was.
+        tk = ProcessInfo.processInfo.systemUptime
+        _ = lone(true, tk)
+        controller.loneKeyTick(at: tk + 0.26)
+        let beganThenShortcut = await until(10) { controller.pressing }
+        let late = key(.keyDown, 8, "c", flags: [.command], at: tk + 0.4)!
+        let latePassed = DictationController.monitorResult(controller, late) === late
+        let lateEnded = await over()
+        _ = lone(false, tk + 0.6)
+        let lateReleased = await releasedSoon()
+        let slowShortcutValue = await value()
+        report("dictation: a key pressed after the press began (a slow Cmd+C) takes the press back, passes the key on and lets go of the microphone", beganThenShortcut && latePassed && lateEnded && !controller.handsFree && slowShortcutValue == "untouched" && lateReleased,
+               "began=\(beganThenShortcut) passed=\(latePassed) over=\(lateEnded) value=\(slowShortcutValue) released=\(lateReleased)")
+        // Not ours without a reader box: a hold with the keyboard elsewhere starts nothing, and a tap that stops hands-free works wherever the keyboard is.
+        controller.focusedBox = { nil }
+        let n0 = controller.presses
+        tk = ProcessInfo.processInfo.systemUptime
+        _ = lone(true, tk); controller.loneKeyTick(at: tk + 0.3); _ = lone(false, tk + 0.5)
+        _ = loneTap(tk + 3)
+        let elsewhereQuiet = controller.presses == n0 && !controller.pressing
+        controller.focusedBox = { box }
+        await setBox("elsewhere too")
+        _ = loneTap(tk + 6)
+        let loneOn2 = await handsFreeListening()
+        controller.focusedBox = { nil }
+        _ = loneTap(tk + 9)
+        let loneAnywhere = await over()
+        controller.focusedBox = { box }
+        report("dictation: the key starts nothing unless a reader box has the keyboard, and its tap stops hands-free wherever the keyboard is", elsewhereQuiet && loneOn2 && loneAnywhere && !controller.handsFree,
+               "quiet=\(elsewhereQuiet) on=\(loneOn2) stopped=\(loneAnywhere)")
+        // Back to the chord: the key does nothing, the chord works as before, and the choice is saved.
+        controller.key = .chord
+        let c0 = controller.presses
+        tk = ProcessInfo.processInfo.systemUptime
+        _ = lone(true, tk); controller.loneKeyTick(at: tk + 0.3); _ = lone(false, tk + 0.5)
+        let loneOff = controller.presses == c0 && !controller.pressing
+        await setBox("")
+        let chordBack = tapChord()
+        let chordOn = await handsFreeListening()
+        let chordHint = await noteText()
+        _ = tapChord()
+        let chordOver = await over()
+        report("dictation: back on the chord the key does nothing, the chord starts and stops hands-free again with its own name on the page, and the choice is saved",
+               controller.key == .chord && loneOff && chordBack && chordOn && chordHint.contains(PushToTalk.chordLabel) && chordOver && AppModel.defaults.string(forKey: DictationController.keyKey) == "chord",
+               "loneOff=\(loneOff) chord=\(chordBack) on=\(chordOn) hint=\(chordHint) over=\(chordOver) saved=\(AppModel.defaults.string(forKey: DictationController.keyKey) ?? "nil")")
+        report("dictation: the lone key is an app key by the keyboard rule (it carries Command)", KeyRule.route(KeyChord("rightcommand", [.command])) == .app, "")
 
         // The mic button: a click toggles hands-free on, a second click off; a hold is still push to talk.
         await setBox("")

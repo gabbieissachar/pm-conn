@@ -6,20 +6,82 @@ import ConnCore
 @Suite("Reader page") struct ReaderPageTests {
     let embedded = URL(string: "http://localhost:8768/setup/transcript-reader/out/prototype.html")!
 
-    @Test func theFlagIsOffByDefault() {
-        #expect(ReaderPage.flag(launch: nil, environment: nil, saved: nil) == false)
-        #expect(ReaderPage.flag(launch: nil, environment: "", saved: nil) == false)
-        #expect(ReaderPage.flag(launch: nil, environment: "maybe", saved: nil) == false)
+    @Test func withNothingSetTheFlagFollowsTheReadersLinks() {
+        for environment in [nil, "", "maybe"] {
+            #expect(ReaderPage.flag(launch: nil, environment: environment, saved: nil, linked: false) == false, "\(environment ?? "nil")")
+            #expect(ReaderPage.flag(launch: nil, environment: environment, saved: nil, linked: true) == true, "\(environment ?? "nil")")
+        }
     }
 
     @Test func theLaunchBeatsTheEnvironmentAndTheEnvironmentBeatsTheSavedPreference() {
-        #expect(ReaderPage.flag(launch: true, environment: "0", saved: false) == true)
-        #expect(ReaderPage.flag(launch: false, environment: "1", saved: true) == false)
-        #expect(ReaderPage.flag(launch: nil, environment: "ON", saved: false) == true)
-        #expect(ReaderPage.flag(launch: nil, environment: "off", saved: true) == false)
-        #expect(ReaderPage.flag(launch: nil, environment: nil, saved: true) == true)
-        for word in ["1", "true", "yes", "on"] { #expect(ReaderPage.flag(launch: nil, environment: word, saved: nil) == true, "\(word)") }
-        for word in ["0", "false", "no", "off"] { #expect(ReaderPage.flag(launch: nil, environment: word, saved: true) == false, "\(word)") }
+        for linked in [false, true] {
+            #expect(ReaderPage.flag(launch: true, environment: "0", saved: false, linked: linked) == true)
+            #expect(ReaderPage.flag(launch: false, environment: "1", saved: true, linked: linked) == false)
+            #expect(ReaderPage.flag(launch: nil, environment: "ON", saved: false, linked: linked) == true)
+            #expect(ReaderPage.flag(launch: nil, environment: "off", saved: true, linked: linked) == false)
+            #expect(ReaderPage.flag(launch: nil, environment: nil, saved: true, linked: linked) == true)
+            #expect(ReaderPage.flag(launch: nil, environment: nil, saved: false, linked: linked) == false)
+            for word in ["1", "true", "yes", "on"] { #expect(ReaderPage.flag(launch: nil, environment: word, saved: nil, linked: linked) == true, "\(word)") }
+            for word in ["0", "false", "no", "off"] { #expect(ReaderPage.flag(launch: nil, environment: word, saved: true, linked: linked) == false, "\(word)") }
+        }
+    }
+
+    @Test func theStatusBarSaysTheLogIsOffOnlyWhenTheLivePageWasAskedFor() {
+        let off = "footprint log off (conn.reader.footprintLog)"
+        func status(_ setting: Bool?, log: String? = nil, scripted: Bool = false) -> String? { ReaderPage.footprintStatus(logPath: log, setting: setting, scripted: scripted) }
+        let asked: [(Bool?, String?, Bool?)] = [(true, nil, nil), (nil, "1", nil), (nil, nil, true)]   // the launch flag, the variable, the saved preference
+        for (launch, environment, saved) in asked {
+            #expect(status(ReaderPage.setting(launch: launch, environment: environment, saved: saved)) == off, "\(String(describing: launch)) \(environment ?? "-") \(String(describing: saved))")
+        }
+        // on only because the reader has links: the page is live and the bar says nothing
+        #expect(ReaderPage.setting(launch: nil, environment: nil, saved: nil) == nil)
+        #expect(ReaderPage.flag(launch: nil, environment: nil, saved: nil, linked: true))
+        #expect(status(nil) == nil)
+        #expect(status(false) == nil, "the live page was turned off")
+        #expect(status(true, scripted: true) == nil, "a scripted launch (a test)")
+        for setting in [nil, true, false] as [Bool?] { #expect(status(setting, log: "/tmp/trial.log") == "footprint log trial.log", "a named log is said however the page was chosen") }
+    }
+
+    private let privateMac = #"{"id":"mac","tier":"private"}"#
+    private let sshLink = #"{"id":"sigma","label":"sigma-1","tier":"shared","ssh":"sigma","dest":"~/workspace/conn"}"#
+
+    private func links(_ machine: String?, _ file: String?) -> Bool {
+        ReaderPage.hasLinks(machineFile: machine.map { Data($0.utf8) }, linksFile: file.map { Data($0.utf8) })
+    }
+
+    private func list(_ entries: String...) -> String { #"{"links":["# + entries.joined(separator: ",") + "]}" }
+
+    @Test func aLinkTheReaderWouldOpenCounts() {
+        #expect(links(privateMac, list(sshLink)))
+        #expect(links(privateMac, list(#"{"id":"sigma","tier":"shared","socket":"/tmp/sigma.sock"}"#)))
+        #expect(links(privateMac, list(#"{"id":"sigma","tier":"shared","ssh":"sigma","herdr":{"session":"main"}}"#)), "one entry for the reader and for Conn's machine list")
+        #expect(links(privateMac, list(#"{"id":"old","tier":"shared"}"#, sshLink)), "a bad entry does not take the good one with it")
+    }
+
+    @Test func filesThatAreMissingOrCannotBeReadAreNoLink() {
+        #expect(!links(nil, list(sshLink)), "no machine file: the reader has no id, so it opens no link")
+        #expect(!links(privateMac, nil))
+        #expect(!links(privateMac, "not json"))
+        #expect(!links("not json", list(sshLink)))
+        #expect(!links(privateMac, #"["sigma"]"#))
+        #expect(!links(privateMac, #"{"other":true}"#))
+        #expect(!links(privateMac, list()))
+    }
+
+    @Test func anEntryOrAMachineTheReaderRefusesIsNoLink() {
+        #expect(!links(#"{"id":"sigma","tier":"shared"}"#, list(sshLink)), "a shared machine opens none")
+        #expect(!links(#"{"tier":"private"}"#, list(sshLink)), "no id")
+        #expect(!links(#"{"id":"Mac Book","tier":"private"}"#, list(sshLink)), "an id that breaks the rule")
+        #expect(!links(#"{"id":"mac\n","tier":"private"}"#, list(sshLink)), "an id with a final newline")
+        #expect(!links(privateMac, list(#"{"id":"sigma\n","tier":"shared","ssh":"sigma"}"#)), "a link id with a final newline")
+        for entry in [#"{"id":"sigma","tier":"shared","herdr":{"session":"main"}}"#,   // Conn's own machine, not a reader link
+                      #"{"id":"sigma","tier":"private","ssh":"sigma"}"#, #"{"id":"sigma","ssh":"sigma"}"#,
+                      #"{"id":"sigma","tier":"shared","ssh":"sigma","socket":"/tmp/sigma.sock"}"#,
+                      #"{"id":"sigma","tier":"shared","ssh":null}"#, #"{"id":"sigma","tier":"shared","ssh":"-oProxyCommand=x"}"#,
+                      #"{"id":"sigma","tier":"shared","socket":"sigma.sock"}"#, #"{"id":"Sigma","tier":"shared","ssh":"sigma"}"#,
+                      #"{"tier":"shared","ssh":"sigma"}"#, #"{"id":"mac","tier":"shared","ssh":"sigma"}"#, #""sigma""#] {
+            #expect(!links(privateMac, list(entry)), "\(entry)")
+        }
     }
 
     @Test func theLivePageIsOnTheSameServerAndTheEmbeddedPageIsLeftWhereItIs() {

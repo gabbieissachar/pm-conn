@@ -14,6 +14,10 @@ public enum BarSlot: Sendable {
     case leading
     /// Floating above the bar, over the conversation: the @ list.
     case floating
+    /// In the line of actions, left of Copy: the dictation language chip.
+    case actions
+    /// In the row, right after the box and before Add: the dictation mic, where the page puts it.
+    case afterBox
 }
 
 /// An extension stops a send before the message leaves (a photo the reader refused): the words are the bar's, the text goes back in the box.
@@ -59,6 +63,11 @@ public struct BarSendStop: Error, Equatable, Sendable {
     func paste(images: [PickedFile], in bar: MessageBarModel) -> Bool
     /// Items dropped on the bar: true when the extension takes them.
     func drop(_ providers: [NSItemProvider], in bar: MessageBarModel) -> Bool
+    /// Send, Enter or Add was pressed. True: this extension took the press and nothing is sent or added (hands-free dictation stops and keeps its
+    /// words). Every extension is asked, so one may also settle what it holds before a send goes ahead.
+    func takesSend(in bar: MessageBarModel) -> Bool
+    /// The keyboard left the box. `windowIsActive` is false when the whole window lost it (the app went away), not the box alone.
+    func boxLostFocus(in bar: MessageBarModel, windowIsActive: Bool)
 }
 
 extension BarExtension {
@@ -78,11 +87,14 @@ extension BarExtension {
     public func sendFinished(_ outcome: SendOutcome, putBack: Bool, conversation: String, in bar: MessageBarModel) {}
     public func paste(images: [PickedFile], in bar: MessageBarModel) -> Bool { false }
     public func drop(_ providers: [NSItemProvider], in bar: MessageBarModel) -> Bool { false }
+    public func takesSend(in bar: MessageBarModel) -> Bool { false }
+    public func boxLostFocus(in bar: MessageBarModel, windowIsActive: Bool) {}
 }
 
 @MainActor public enum BarExtensions {
     /// One line per slice, in this order: D2, D3. A new list each time: each bar keeps its own state.
     public static var all: [BarExtension] {
-        [BatchExtension(), PhotosExtension(), MentionExtension()]  // D2
+        [BatchExtension(), PhotosExtension(), MentionExtension(),  // D2
+         DictationBarExtension()]  // D3
     }
 }

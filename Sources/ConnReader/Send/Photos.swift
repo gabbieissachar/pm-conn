@@ -16,13 +16,15 @@ public struct PickedFile: Sendable {
     public init(name: String, type: String = "", data: Data) { self.init(name: name, size: data.count, type: type, data: data) }
 }
 
-/// A photo waiting to go. `id` is what the reader called the file once it was uploaded, `error` the reader's words when it refused it.
+/// A photo waiting to go. `id` is what the reader called the file once it was uploaded, `savedOn` the machine that saved it (nil: this Mac),
+/// `error` the reader's words when it refused it.
 public struct Photo: Equatable, Sendable {
     public var key: Int
     public var name: String
     public var size: Int
     public var data: Data
     public var id: String?
+    public var savedOn: String? = nil
     public var error: String
     public var pending: Bool { id == nil }
 }
@@ -129,10 +131,10 @@ public enum PhotoRules {
     /// How many photos wait in any box.
     public var waiting: Int { lists.values.reduce(0) { $0 + $1.count } }
 
-    public func setID(_ sid: String, key: Int, _ id: String?) { update(sid, key) { $0.id = id } }
+    public func setID(_ sid: String, key: Int, _ id: String?, machine: String?) { update(sid, key) { $0.id = id; $0.savedOn = id == nil ? nil : machine } }
     public func setError(_ sid: String, key: Int, _ words: String) { update(sid, key) { $0.error = words } }
     /// A saved photo the reader says has gone from its folder: every id is forgotten, so the next try uploads them again.
-    public func forgetIDs(_ sid: String, keys: [Int]) { for k in keys { update(sid, k) { $0.id = nil } } }
+    public func forgetIDs(_ sid: String, keys: [Int]) { for k in keys { update(sid, k) { $0.id = nil; $0.savedOn = nil } } }
     /// A photo is found by its key wherever its conversation's list is now: a `/clear` during an upload moves the list to a newer id, and the upload's
     /// answer must still reach the photo it was for.
     private func update(_ sid: String, _ key: Int, _ change: (inout Photo) -> Void) {

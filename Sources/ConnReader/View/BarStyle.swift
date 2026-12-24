@@ -47,6 +47,8 @@ enum BarStyle {
     static let buttonPadY: CGFloat = 7
     static let sendPad: CGFloat = 14
     static let addPad: CGFloat = 10
+    /// The photo and mic buttons (the page's `.dock-row button.icon`).
+    static let iconWidth: CGFloat = 38, iconHeight: CGFloat = 36
     static let buttonRadius: CGFloat = 10
     static let chipRadius: CGFloat = 8
     static let lineRadius: CGFloat = 6

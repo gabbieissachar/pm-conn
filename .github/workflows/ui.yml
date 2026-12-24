@@ -1,0 +1,46 @@
+# Conn checks itself inside the running app, on made-up data (./run.sh --fixture --ui-check), on GitHub's own standard Macs. By hand for a branch, and by itself when the app changes on main.
+# Main's runs are what a branch is measured with: some checks fail on these Macs whatever the code, so a branch is red only for a check that main passes (tools/ui-ci.py).
+# No secret is used and nothing is uploaded. The token reads: the code, and the logs of main's runs.
+name: Checks inside the app
+
+on:
+  push:
+    branches: [main]
+    paths: ['Sources/**', 'Resources/**', 'Package.swift', build.sh, run.sh, tools/fetch-deps.sh, tools/ui-ci.py, .github/workflows/ui.yml]
+  workflow_dispatch:
+    inputs:
+      mac:
+        description: The kind of Mac. An Apple silicon one (macos-26) is faster but often not free, and main needs a run on it first
+        type: choice
+        options: [macos-26-intel, macos-26]
+        default: macos-26-intel
+
+permissions:
+  contents: read
+  actions: read
+
+# A newer version of a branch replaces the run of the one before it. On main every run is kept: a branch is measured with them.
+concurrency:
+  group: ui-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  ui:
+    name: In the app on ${{ inputs.mac || 'macos-26-intel' }}
+    if: ${{ !github.event.repository.private }}
+    runs-on: ${{ inputs.mac || 'macos-26-intel' }}
+    # On an Intel Mac the build takes about 20 minutes and the checks 40. When a check fails that main passes, all of them run once more.
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./build.sh
+      # A machine with no trackpad always shows its scroll bars. The checks measure the app as a MacBook draws it.
+      - name: Scroll bars that show while scrolling
+        run: defaults write -g AppleShowScrollBars -string WhenScrolling
+      - name: The checks inside the app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAC: ${{ inputs.mac || 'macos-26-intel' }}
+        run: python3 -I tools/ui-ci.py

@@ -12,7 +12,7 @@ import ConnCore
 enum FocusCheck {
     static func runAlone(model: AppModel) async {
         func wait(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
-        func report(_ name: String, _ ok: Bool, _ detail: String = "") { print("ui-check: \(ok ? "PASS" : "FAIL") \(name) \(detail)") }
+        func report(_ name: String, _ ok: Bool, _ detail: String = "") { print("ui-check: \(ok ? "PASS" : "FAIL") \(name)\(detail.isEmpty ? "" : " | " + detail)") }
         await wait(4)
         await run(model: model, report: report, wait: wait)
         print("ui-check: done")

@@ -19,9 +19,9 @@
 #                                 the machines mac, mac2 to macN. No ssh and no tunnel. CONN_FAKE_HERDR names the stand-in executable, so a check can stop a machine and serve it again.
 #   ./run.sh --agent-view         turn the Agent view on (off by default; --no-agent-view forces it off; also CONN_AGENT_VIEW=1 or
 #                                 `defaults write dev.local.conn conn.agentView -bool YES`; see README "The Agent view flag")
-#   ./run.sh --reader-live-page   the Reader view loads the reader's live page (one conversation at a time) instead of the 86 MB embedded page (off by default;
-#                                 --no-reader-live-page forces it off; also CONN_READER_LIVE_PAGE=1 or `defaults write dev.local.conn conn.reader.livePage -bool YES`;
-#                                 see README "The Reader view on the live page").
+#   ./run.sh --reader-live-page   the Reader view loads the reader's live page (one conversation at a time) instead of the 86 MB embedded page (on by default only
+#                                 when the reader has links to other machines; --no-reader-live-page forces it off; also CONN_READER_LIVE_PAGE=1 or
+#                                 `defaults write dev.local.conn conn.reader.livePage -bool YES`; see README "The Reader view on the live page").
 #   CONN_FOOTPRINT_LOG=FILE       appends the Reader web process's footprint and CPU time to FILE every 10 minutes (CONN_FOOTPRINT_LOG_EVERY=SECONDS changes that), with the
 #                                 live-page flag on or off, so a day on the embedded page is the baseline of the week's trial (README "The week's trial").
 #   ./run.sh --client-config FILE  the Herdr client view starts its client with this config (default: a generated copy of your

@@ -158,6 +158,9 @@ enum NativeReaderWatchCheck {
         let columnWidth = Int(native(0)?.model.controller.hostedTextView?.frame.width ?? 0)
         report("native Watch: a shown column goes on following the conversation after the number of columns changes", rebuilt && onScreen && (native(0)?.model.turnCount ?? 0) == turnsShown + 1,
                "turns \(turnsShown) -> \(native(0)?.model.turnCount ?? 0) after \(String(format: "%.1f", tShown)) s, rebuilt=\(rebuilt) inWindow=\(onScreen) columnWidth=\(columnWidth)")
+        let dictationBars = (0..<4).compactMap { native($0)?.model.bar?.dictation?.keepAlive as? BarDictationSurface }
+        let heard = dictationBars.filter { model.dictation.holds($0) }.count
+        report("native Watch: after the number of columns changes, dictation still hears every column's bar", dictationBars.count == 4 && heard == 4, "bars=\(dictationBars.count) heard=\(heard)")
         if let size = sizeBefore { window?.setContentSize(size) }
         await wait(0.8)
         let hidden = watch.toggleHidden(column: 0)

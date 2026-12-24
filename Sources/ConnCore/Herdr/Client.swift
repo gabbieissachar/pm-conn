@@ -2,7 +2,7 @@
 //
 // Conn talks to Herdr in three ways:
 //   1. JSON requests over the session's Unix socket (this file): `session.snapshot`, `events.subscribe`, `ping`,
-//      `pane.read`, and - only when the WritePolicy allows the session - the two writes: `pane.send_input` (the compose box) and
+//      `pane.read`, `pane.process_info` (read-only: the pane's shell and foreground process ids, which the memory line sums the footprints under), and - only when the WritePolicy allows the session - the two writes: `pane.send_input` (the compose box) and
 //      `pane.send_keys` (the key path: stop an agent, answer a blocked one; one key from the `ControlKey` allow list per request).
 //   2. The pane stream, a child process running `herdr terminal session observe` (PaneStream.swift). The stream has no
 //      JSON-API equivalent: it is the CLI's private binary protocol re-encoded as JSON lines.
@@ -41,6 +41,8 @@ public enum HerdrRequest: Sendable {
     case ping
     case snapshot
     case readPane(pane: String, source: ReadSource, ansi: Bool, lines: Int?)
+    /// The pane's shell process and the processes in its foreground group (`pane.process_info`, read-only).
+    case paneProcessInfo(pane: String)
     /// Text typed into a pane, then keys (for example ["Enter"]). The compose box's write.
     case sendInput(pane: String, text: String, keys: [String])
     /// Key presses only, by Herdr's logical names (`esc`, `ctrl+c`, `1`): the key path's write. Exactly one name, and it must be a `ControlKey`.
@@ -51,6 +53,7 @@ public enum HerdrRequest: Sendable {
         case .ping: return "ping"
         case .snapshot: return "session.snapshot"
         case .readPane: return "pane.read"
+        case .paneProcessInfo: return "pane.process_info"
         case .sendInput: return "pane.send_input"
         case .sendKeys: return "pane.send_keys"
         }
@@ -59,7 +62,7 @@ public enum HerdrRequest: Sendable {
     public var isWrite: Bool {
         switch self {
         case .sendInput, .sendKeys: return true
-        case .ping, .snapshot, .readPane: return false
+        case .ping, .snapshot, .readPane, .paneProcessInfo: return false
         }
     }
 
@@ -71,6 +74,9 @@ public enum HerdrRequest: Sendable {
             var p: [String: Any] = ["pane_id": pane, "source": source.rawValue, "format": ansi ? "ansi" : "text", "strip_ansi": !ansi]
             if let n = lines, (1...20_000).contains(n) { p["lines"] = n }
             return p
+        case .paneProcessInfo(let pane):
+            guard HerdrEndpoint.validPaneID(pane) else { throw HerdrError.invalidArgument("pane id") }
+            return ["pane_id": pane]
         case .sendInput(let pane, let text, let keys):
             guard HerdrEndpoint.validPaneID(pane) else { throw HerdrError.invalidArgument("pane id") }
             var p: [String: Any] = ["pane_id": pane]
@@ -83,6 +89,14 @@ public enum HerdrRequest: Sendable {
             return ["pane_id": pane, "keys": keys]
         }
     }
+}
+
+/// The processes a pane runs, as `pane.process_info` names them: the pane's shell and the processes of its foreground group. The agent is under the shell (or is the foreground process), so the
+/// memory line sums the footprints of the shell's whole tree.
+public struct PaneProcess: Equatable, Sendable {
+    public var shellPID: Int32?
+    public var foregroundPIDs: [Int32]
+    public init(shellPID: Int32?, foregroundPIDs: [Int32] = []) { self.shellPID = shellPID; self.foregroundPIDs = foregroundPIDs }
 }
 
 public final class HerdrClient: @unchecked Sendable {
@@ -139,6 +153,15 @@ public final class HerdrClient: @unchecked Sendable {
         if let read = result["read"] as? [String: Any], let text = read["text"] as? String { return text }
         if let text = result["text"] as? String { return text }
         throw HerdrError.malformed("no text in pane.read result")
+    }
+
+    /// The pane's process ids (`pane.process_info`). Read-only, so it goes through an observe-only session like `readPane`.
+    public func paneProcess(_ pane: String) throws -> PaneProcess {
+        let obj = try call(.paneProcessInfo(pane: pane))
+        guard let result = obj["result"] as? [String: Any], let info = result["process_info"] as? [String: Any] else { throw HerdrError.malformed("no process_info in pane.process_info result") }
+        func pid(_ v: Any?) -> Int32? { (v as? Int).flatMap { $0 > 0 ? Int32(exactly: $0) : nil } }
+        let foreground = (info["foreground_processes"] as? [[String: Any]])?.compactMap { pid($0["pid"]) } ?? []
+        return PaneProcess(shellPID: pid(info["shell_pid"]), foregroundPIDs: foreground)
     }
 
     public func sendInput(pane: String, text: String, keys: [String] = ["Enter"]) throws {

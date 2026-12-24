@@ -19,3 +19,4 @@ Native Mac workspace app (Swift, SwiftUI with AppKit, SwiftPM, no Xcode project)
 ## Checks
 - `./test.sh` (Swift), `bash setup/node/test.sh all` (reader, organizer, Herdr tools), `python3 -m unittest discover -s setup/transcript-reader/store/tests` (the reader's store), `node --test tools/page-data-parity.test.js tools/page-tokens.test.js tools/parity-manifest.test.js`.
 - `.github/workflows/ci.yml` runs all of them.
+- A change to what the app draws or does: `./build.sh`, then `./run.sh --fixture --ui-check`. `.github/workflows/ui.yml` runs it on GitHub's Mac, started by hand for a branch: `gh workflow run ui.yml --ref <branch>`. It is red only for a check that `main` passes there.

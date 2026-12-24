@@ -44,6 +44,8 @@ final class AppModel: ObservableObject {
     let primary: PaneSession
     let secondary: PaneSession
     let web: WebHub
+    /// What this launch was told about the Reader view's live page, apart from the reader's links (`AppConfig.readerLivePageSetting`): the status bar's footprint log hint follows it.
+    private let readerLivePageSetting: Bool?
     /// Dictation in the reader's message box (README "Dictation in the reader's message box"): the engine, settings, names and replacement table, and the mic of every reader page.
     let dictation: DictationController
     /// The Watch view's columns (see `watchOn`).
@@ -62,6 +64,17 @@ final class AppModel: ObservableObject {
     let stars: StarredSessions
     /// The reader's open asks, shown on the agent rows (read from the reader's open-asks endpoint; see OpenAskStore).
     let openAsks: OpenAskStore
+    /// The system-wide key that brings Conn to the newest open ask (README "A key that works from any app"). `nil`: off, which is the default. The registration with the system follows it (`applyNewestAskKey`).
+    @Published private(set) var newestAskKey: NewestAskKey? = AppModel.savedNewestAskKey()
+    /// What the system said the last time the key was registered; nil while it is off or not tried (a scripted launch never tries the person's saved key).
+    @Published private(set) var newestAskKeyOutcome: GlobalHotKey.Outcome?
+    let globalKey = GlobalHotKey()
+    /// The memory line in the status bar: under memory pressure, the three agents that hold the most (README "The memory line in the status bar"). Read-only.
+    let memoryLine = MemoryLineWatch()
+    /// Agents waiting on a macOS privacy dialog, from macOS's own log (README "Waiting on a macOS prompt"). Off unless the setting is on; a scripted launch never runs the real log.
+    let privacyWatch = PrivacyPromptWatch()
+    /// What the key did last time it went down (a check reads it).
+    private(set) var lastNewestAsk: NewestAskOutcome?
     /// Agents at a Claude permission prompt that Herdr did not call blocked (read from their screens; see PermissionPromptWatch).
     let promptWatch: PermissionPromptWatch
     /// The sheet that names a Watch preset to save, or lists the presets to rename and delete (`AppModel+WatchSetups`).
@@ -349,6 +362,7 @@ final class AppModel: ObservableObject {
         secondary = PaneSession(engine: engine(), source: ObserveProcessSource(endpoint: endpoint))
         let res = Bundle.main.resourceURL
         web = WebHub(fixture: config.fixture, resourceDir: res?.appendingPathComponent("fixture"), livePage: config.readerLivePage)
+        readerLivePageSetting = config.readerLivePageSetting
         dictation = DictationController(defaults: AppModel.defaults, scripted: config.isScriptedLaunch || config.runsInBackground)
         web.dictation = dictation
         watch = WatchModel(hub: web, defaults: AppModel.defaults)
@@ -385,6 +399,7 @@ final class AppModel: ObservableObject {
         // A Watch column is a native pane when the setting is on: its own model on the Reader column's source (README "Watch view"). It has no marks
         // yet (ROADMAP N140), so its turns carry no Pin, Hide or Queue and are kept in a folder of their own in the Reader column's build cache.
         watch.useNativeColumns = { [weak self] in self?.nativeReaderOn ?? false }
+        watch.needsWebPage = { [weak self] session in self?.farSessions.conversation(session) != nil }
         watch.makeNativeModel = { [unowned self] in
             let m = ReaderModel(source: self.nativeReader.source, cacheDir: self.nativeReader.cacheDir, withMarks: false)
             m.onOpenFile = { [weak self] path in self?.openReaderFile(path) }
@@ -413,6 +428,7 @@ final class AppModel: ObservableObject {
             guard let self = self else { return }
             self.showWeb = true
             self.webTab = kind
+            if kind == .reader { self.readerShowsFar = false }      // a link into the reader goes to its own page, not the far view
             self.web.box(kind).show(address: url)
         }
         // The receipts of the last run that still say something: a control that was waiting when Conn closed comes back unresolved.
@@ -454,6 +470,17 @@ final class AppModel: ObservableObject {
         probeCompatibility()
         if config.session == nil && remote == nil { resolveSession() }
         statsTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.updateStats() } }
+        // The memory line and the macOS prompt mark read the first machine's panes, and only when that machine is this Mac (`retargetPaneProcesses`), as they are at each look.
+        memoryLine.providers.agents = { [weak self] in self?.localAgentPanes() ?? [] }
+        privacyWatch.providers.agents = { [weak self] in self?.localAgentPanes() ?? [] }
+        retargetPaneProcesses(endpoint)
+        primaryMachine.macOSWaits = { [weak self] in self?.privacyWatch.panes ?? [] }
+        // A scripted launch never reads this Mac's own pressure or swap: a strip that came up in the middle of a check would shift every later step. `MemoryLineCheck` injects what it needs.
+        if config.isScriptedLaunch || config.runsInBackground { memoryLine.providers.level = { .normal }; memoryLine.providers.swapUsed = { nil } }
+        privacyWatch.$panes.dropFirst().sink { [weak self] _ in
+            self?.objectWillChange.send()
+            DispatchQueue.main.async { self?.refreshDockBadge(); self?.controlObserve(); self?.nativeReader.bar?.refresh(); self?.watch.refreshBars() }
+        }.store(in: &cancellables)
         sleepRefreshTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshSleepStatus() }
         }
@@ -544,9 +571,27 @@ final class AppModel: ObservableObject {
         bindStore()
         wasLive = false
         promptWatch.retarget(client: HerdrClient(endpoint: none))
+        retargetPaneProcesses(none)
         openAsks.setHerdrSession(nil)
         machine(primaryMachineID)?.forgetLiveness()
         return restoredHeld
+    }
+
+    /// This Mac's panes, for the memory line and the macOS prompt mark, which both look up a pane's processes here: none when the first machine's Herdr is on another machine.
+    private func localAgentPanes() -> [(id: String, name: String)] { endpoint.isRemote ? [] : primarySnapshot.agents.map { ($0.pane, $0.name) } }
+
+    /// Both ask the Herdr session Conn shows for each pane's shell (`pane.process_info`, a read, through an observe-only client of its own). A session on another machine names processes that
+    /// are not here, so it is never asked. What was measured or waiting under the session before is forgotten: pane ids repeat across sessions.
+    private func retargetPaneProcesses(_ endpoint: HerdrEndpoint) {
+        memoryLine.forgetAgents()
+        privacyWatch.forgetWaits()
+        var shell: @Sendable (String) -> Int32? = { _ in nil }
+        if !endpoint.isRemote {
+            let client = HerdrClient(endpoint: endpoint)
+            shell = { id in (try? client.paneProcess(id))?.shellPID }
+        }
+        memoryLine.providers.paneShell = shell
+        privacyWatch.providers.paneShell = shell
     }
 
     /// Point everything that belongs to one Herdr session at `name`: the store and its subscriptions, the client, the pane sources, the permission-prompt watch, the asks, and the Herdr
@@ -565,6 +610,7 @@ final class AppModel: ObservableObject {
         bindStore()
         for p in [primary, secondary] { p.replaceSource(makeSource()) }
         promptWatch.retarget(client: HerdrClient(endpoint: ep))
+        retargetPaneProcesses(ep)
         openAsks.setHerdrSession(name)
         sessionPhase = .connected
         sessionChooserShown = false
@@ -831,9 +877,34 @@ final class AppModel: ObservableObject {
     /// The reader conversation an agent stands for: the session Herdr names, else the one its open ask names. nil: the agent has no
     /// transcript yet (Herdr reports a session only once an integration has, so a pane started a moment ago has none).
     func readerSession(for agent: Agent) -> String? {
-        // Another machine's conversation is not on this Mac's reader (slice H5): the Reader column says so, naming the machine, and no session is opened for it.
-        if isOnAnotherMachine(agent) { return nil }
-        return ReaderTarget.session(herdr: agent.sessionID, ask: openAsks.listed()[agent.id]?.session, feed: feedSession(for: agent))
+        let ask = openAsks.listed()[agent.id]?.session
+        // Another machine's conversation opens only when the reader's merged list holds it for that machine (README "Machines"): else the Reader column says there is none, naming the machine.
+        if isOnAnotherMachine(agent) { return ReaderTarget.session(herdr: farHeld(agent.sessionID, on: agent.machine), ask: farHeld(ask, on: agent.machine), feed: nil) }
+        return ReaderTarget.session(herdr: ownHeld(agent.sessionID), ask: ownHeld(ask), feed: ownHeld(feedSession(for: agent)))
+    }
+
+    /// `session` when the reader's list holds it for this machine, else nil.
+    private func farHeld(_ session: String?, on machine: MachineID) -> String? { session.flatMap { farSessions.holds($0, on: machine) ? $0 : nil } }
+
+    /// `session`, for an agent of the first machine (this Mac, or the machine of a `--remote` launch), unless the reader's list holds it for another machine: its page would be that machine's, and so would the page's Send.
+    private func ownHeld(_ session: String?) -> String? { session.flatMap { (farSessions.conversation($0)?.machine ?? primaryMachineID) == primaryMachineID ? $0 : nil } }
+
+    /// The conversations of other machines the reader's merged list holds, as last read (`takeIndex`). Empty without a link: then no agent of another machine opens one.
+    @Published private(set) var farSessions = FarSessions()
+    /// Whether the Reader column shows the lite page for a conversation of another machine, in place of the view this Mac's conversations are on.
+    @Published private(set) var readerShowsFar = false
+
+    /// The reader's list of other machines' conversations changed: the selected agent's may be on it now, and the Reader column follows without a click. A column made with the native
+    /// reader before the list was read becomes a web one.
+    func takeFarSessions(_ sessions: FarSessions) {
+        guard sessions != farSessions else { return }
+        let before = selectedAgent.flatMap { readerSession(for: $0) }
+        farSessions = sessions
+        watch.dropNativePanesNeedingWebPage()
+        let now = selectedAgent.flatMap { readerSession(for: $0) }
+        if now != before { pinReader() }
+        else if let now, readerVisible, !readerShowsFar, needsFarView(now), StarSelection.matches(conv: now, shown: readerShownSession) { showInReader(now) }
+        readerTargetMayHaveChanged()
     }
 
     /// The conversation the reader's glance feed says an agent's live pane runs, asked only when Herdr names no session for the agent (a Claude session under a config folder with no
@@ -862,14 +933,23 @@ final class AppModel: ObservableObject {
         if let seen = readerTargetSeen, seen.pane == a.id, seen.session != now { pinReader() }
     }
 
+    /// Whether the Reader column shows this conversation on the lite page. The embedded page lists this Mac's conversations only, and the native reader shows another machine's read only (README
+    /// "Other machines' conversations").
+    private func needsFarView(_ session: String) -> Bool { farSessions.conversation(session) != nil && (nativeReaderOn || !web.livePage) }
+
     /// Every move of the Reader column to a conversation (an agent selection, an ask, a star, a session link) goes through here: to the
-    /// native reader when its setting is on, else to the reader's web page. With the setting on the column never makes the web page.
+    /// native reader when its setting is on, else to the reader's web page. With the setting on the column makes a web page only for another machine's conversation.
     func showInReader(_ session: String, message: String? = nil) {
-        if nativeReaderOn { nativeReader.show(session: session, message: message) } else { web.box(.reader).pin(sessionID: session, message: message) }
+        let far = needsFarView(session)
+        if far != readerShowsFar { readerShowsFar = far }
+        if nativeReaderOn && !far { nativeReader.show(session: session, message: message) } else { readerColumnBox.pin(sessionID: session, message: message) }
     }
 
+    /// The web view of the Reader column: the reader's page, or the lite page while a conversation of another machine is on it.
+    var readerColumnBox: WebBox { readerShowsFar ? web.farReaderBox : web.box(.reader) }
+
     /// The conversation the Reader column shows now (the native reader's, or the web page's address).
-    var readerShownSession: String? { nativeReaderOn ? nativeReader.session : web.box(.reader).shownSession }
+    var readerShownSession: String? { nativeReaderOn && !readerShowsFar ? nativeReader.session : readerColumnBox.shownSession }
 
     /// "Open the reader pinned to the selected pane": debounced, because every pin is a page load.
     func pinReader() {
@@ -893,8 +973,9 @@ final class AppModel: ObservableObject {
     @discardableResult
     func openAsk(_ ask: OpenAsk) -> Bool {
         pinWork?.cancel()
-        // An ask of another machine names a conversation this Mac's reader does not have: the column's notice says so, and the ask stays unread until it is marked.
-        if ask.machine != primaryMachineID { return false }
+        // An ask of another machine opens only when the reader's list holds its conversation for that machine: else the row opens as one without an ask does (`sidebarOpenAgent`), and the ask stays unread until it is marked.
+        if ask.machine != primaryMachineID && !farSessions.holds(ask.session, on: ask.machine) { return false }
+        if ask.machine == primaryMachineID && ownHeld(ask.session) == nil { return false }
         // Watch has no Reader column: choosing the agent already put its conversation in a column, on the asking reply (`watch.openAskTurnID`).
         if watchOn { return true }
         askPane = ask.ref
@@ -902,6 +983,15 @@ final class AppModel: ObservableObject {
         if webTab != .reader { webTab = .reader }
         showInReader(ask.session, message: ask.message)
         return true
+    }
+
+    /// Like `openAsk`, but the reader column shows the ask's answer sheet (`sheet`, the address `ReaderPage.sheetAddress` built) instead of the reply.
+    func openAskSheet(_ ask: OpenAsk, at sheet: URL) {
+        pinWork?.cancel()
+        askPane = ask.ref
+        if !showWeb { showWeb = true }
+        if webTab != .reader { webTab = .reader }
+        web.box(.reader).show(address: sheet)
     }
 
     /// Show one conversation in the normal reader, leaving Watch if it is on (a Cmd-click on a session link in a Watch column). The
@@ -921,7 +1011,10 @@ final class AppModel: ObservableObject {
     /// A Watch column that opens a conversation with an open ask (a click on its row, or any way of choosing the agent) opens on the
     /// asking reply: the lite page scrolls to it and outlines it. Folded (older) asks count as none, as on the rows.
     func wireWatchAsks() {
-        watch.openAskTurnID = { [weak self] session in guard let self = self else { return nil }; return self.openAsks.shown().values.first { $0.machine == self.primaryMachineID && $0.session == session }?.message }
+        watch.openAskTurnID = { [weak self] session in
+            guard let self = self else { return nil }
+            return self.openAsks.shown().values.first { $0.session == session && ($0.machine == self.primaryMachineID ? self.ownHeld(session) != nil : self.farSessions.holds(session, on: $0.machine)) }?.message
+        }
     }
 
     /// The ask an agent's row shows now (nil: no ask, an older one still folded away, or one already read and not listed).
@@ -957,12 +1050,15 @@ final class AppModel: ObservableObject {
         if watchOn { watch.open(session: conv); return }
         guard !StarSelection.matches(conv: conv, shown: readerShownSession) else { return }
         if webTab != .reader { webTab = .reader }
+        // Leaving another machine's view puts the native column back, and its appear pin would take the reader to the selected agent again: hold it, as an ask row does.
+        if nativeReaderOn && readerShowsFar { pinWork?.cancel(); askPane = selectedRef }
         showInReader(conv)
     }
 
     /// The agent that runs the conversation a session id belongs to: the agent whose `agent_session` is that id, or any other id of the same conversation (a column or a star can hold an
     /// older id from before a `/clear`, while Herdr names the newest). Chains come from the reader's glance feed; without it ids match as they are.
     func agent(forSession session: String) -> Agent? {
+        if let far = farSessions.conversation(session) { return farAgent(running: far) }
         let chains = stars.chains
         if let a = fleet.agents.first(where: { a in a.sessionID.map { chains.same($0, session) } ?? false }) { return a }
         // An agent Herdr names no session for runs the conversation the reader's feed says its pane does (`ReaderPanes`): found by the pane's name, and only when one agent has it.
@@ -971,9 +1067,17 @@ final class AppModel: ObservableObject {
         return named.count == 1 && named[0].sessionID == nil ? named[0] : nil
     }
 
+    /// The agent of another machine that runs a conversation the reader lists for that machine: the one Herdr names any of its ids for, else the one whose open ask names one.
+    private func farAgent(running far: FarSessions.Conversation) -> Agent? {
+        let agents = fleet.agents.filter { $0.machine == far.machine }, asks = openAsks.listed()
+        return agents.first { $0.sessionID.map(far.matches) ?? false } ?? agents.first { asks[$0.id].map { far.matches($0.session) } ?? false }
+    }
+
     /// Names of the agents by session id, for the starred sessions an agent runs now.
     var agentNamesBySession: [String: String] {
-        Dictionary(fleet.agents.compactMap { a in a.sessionID.map { ($0, a.name) } }, uniquingKeysWith: { first, _ in first })
+        Dictionary(fleet.agents.compactMap { a in
+            a.sessionID.flatMap { id in (farSessions.conversation(id)?.machine ?? a.machine) == a.machine ? (id, a.name) : nil }
+        }, uniquingKeysWith: { first, _ in first })
     }
 
     /// The starred reader sessions no agent runs, in the order of the row, named as the chips are: Cmd+K and the Watch bar offer them, because the sidebar lists agents and has no
@@ -1018,13 +1122,17 @@ final class AppModel: ObservableObject {
     /// The reader conversation an agent shows in a Watch column: the session its open ask names (the reader's own id for the pane's
     /// conversation, which can be a later session of a /clear chain than the one Herdr names, and is the one the asking reply is in),
     /// else the session Herdr names for it.
-    private func watchConversation(_ a: Agent) -> String? { isOnAnotherMachine(a) ? nil : openAsks.listed()[a.id]?.session ?? a.sessionID ?? feedSession(for: a) }
+    private func watchConversation(_ a: Agent) -> String? {
+        let ask = openAsks.listed()[a.id]?.session
+        if isOnAnotherMachine(a) { return farHeld(ask, on: a.machine) ?? farHeld(a.sessionID, on: a.machine) }
+        return ownHeld(ask) ?? ownHeld(a.sessionID) ?? ownHeld(feedSession(for: a))
+    }
 
     /// An agent chosen while Watch is on. An agent with no conversation in the reader (neither Herdr nor an open ask names a session
     /// for it) has nothing to show in a column.
     private func watchOpen(_ a: Agent) {
         guard let sid = watchConversation(a) else {
-            toast(isOnAnotherMachine(a) ? "No transcript from \(a.machine) here yet" : "\(privacy ? "That agent" : a.name) has no conversation in the reader")
+            toast(isOnAnotherMachine(a) ? "No transcript from \(machineLabel(a.machine)) here yet" : "\(privacy ? "That agent" : a.name) has no conversation in the reader")
             return
         }
         if watch.open(session: sid) == nil { toast("That conversation cannot be opened in a column") }
@@ -1241,11 +1349,13 @@ final class AppModel: ObservableObject {
         if let p = parts["pane"] { line += " · pane streams \(mb(p))" }
         if let w = parts["web"] { line += " · web content \(mb(w))" }
         line += String(format: " · CPU %.1f%%", lastCPUPercent)
-        // The line says where the trial's memory log goes, or, with the live-page flag on, that there is none. With no log named and the flag off it is as it was.
-        if let log = footprintLogPath { line += " · footprint log " + URL(fileURLWithPath: log).lastPathComponent } else if web.livePage && !config.isScriptedLaunch { line += " · footprint log off (conn.reader.footprintLog)" }
+        // The line says where the trial's memory log goes, or, when the live page was asked for, that there is none (`ReaderPage.footprintStatus`).
+        if let said = ReaderPage.footprintStatus(logPath: footprintLogPath, setting: readerLivePageSetting, scripted: config.isScriptedLaunch) { line += " · " + said }
         statsLine = line
         logFootprint(app: parts["app"] ?? 0, web: parts["web"] ?? 0)
         refreshLadder()
+        Task { await memoryLine.beat() }
+        privacyWatch.beat()
     }
 
     /// The footprint log (README "The Reader view on the live page", the week's trial): one line every `CONN_FOOTPRINT_LOG_EVERY` seconds (default 600: WebKit frees the pages it leaves late and at irregular times, so
@@ -1312,8 +1422,9 @@ final class AppModel: ObservableObject {
     }
 
     /// A click on an agent in the sidebar: its tab.
-    /// A row with an open ask also opens the reader column on the reply that asks; a row without one does what it always did.
-    func sidebarOpenAgent(_ a: Agent) {
+    /// A row with an open ask also opens the reader column on the reply that asks; a row without one does what it always did. `sheet`: the address of the ask's answer sheet, which the reader column shows
+    /// instead of the reply (the system-wide key brings the captain to where the ask is answered).
+    func sidebarOpenAgent(_ a: Agent, sheet: URL? = nil) {
         ext.leaveCentre()
         if a.machine == primaryMachineID { markSeen(a.pane) }
         let asking = ask(for: a)
@@ -1325,7 +1436,104 @@ final class AppModel: ObservableObject {
         } else {
             select(a.id, pin: asking == nil)
         }
-        if let asking = asking, openAsk(asking) { openAsks.markRead(asking) }     // opening the ask is reading it
+        // Opening the ask is reading it. One that cannot be opened (another machine's, on a conversation the reader's list does not hold) leaves the row to open as any other.
+        if let asking = asking {
+            if let sheet = sheet, asking.machine == primaryMachineID { openAskSheet(asking, at: sheet); openAsks.markRead(asking) }
+            else if openAsk(asking) { openAsks.markRead(asking) } else { askPane = nil; pinReader() }
+        }
+    }
+
+    // MARK: waiting on a macOS prompt
+
+    var macOSPromptWatchOn: Bool { PrivacyPromptWatch.isOn(Self.defaults) }
+
+    /// Whether the agent's command waits on a macOS privacy dialog. The log that says so is this Mac's, so only the first machine's agents can.
+    func isWaitingOnMacOS(_ agent: Agent) -> Bool { agent.machine == primaryMachineID && privacyWatch.panes.contains(agent.pane) }
+
+    /// Start reading macOS's privacy log when the setting is on. A person's launch runs the real log program (or the stand-in `CONN_PRIVACY_LOG` names); a scripted launch runs only a stand-in, so no check
+    /// reads this Mac's own log. A log that cannot start ends the watch quietly.
+    func startPrivacyWatch() {
+        privacyWatch.stop()
+        guard macOSPromptWatchOn else { return }
+        let stand = ProcessInfo.processInfo.environment["CONN_PRIVACY_LOG"].flatMap { $0.isEmpty ? nil : $0 }
+        if config.runsInBackground || config.isScriptedLaunch { guard let stand = stand else { return }; privacyWatch.start(program: stand, arguments: PrivacyLog.streamArguments) }
+        else { privacyWatch.start(program: stand ?? PrivacyLog.program, arguments: PrivacyLog.streamArguments) }
+    }
+
+    func setMacOSPromptWatch(_ on: Bool) {
+        Self.defaults.set(on, forKey: PrivacyPromptWatch.settingKey)
+        objectWillChange.send()
+        if on { startPrivacyWatch() } else { privacyWatch.stop() }
+    }
+
+    // MARK: the system-wide key to the newest ask
+
+    static let newestAskKeySetting = "conn.newestAsk.key"
+    private static func savedNewestAskKey() -> NewestAskKey? { defaults.string(forKey: newestAskKeySetting).flatMap { NewestAskKey(defaultsString: $0) } }
+
+    /// What the key did (a check reads it).
+    enum NewestAskOutcome: Equatable {
+        /// The newest unread ask of a live pane was opened; `sheet`: on its answer sheet.
+        case ask(OpenAsk, sheet: Bool)
+        /// No unread ask of this Mac, so the next agent waiting on the person was opened (Cmd+J's rule).
+        case waiting
+        case nothing
+    }
+
+    /// Whether this key may be the system-wide key now: Command held, not one of macOS's keys, not one of Conn's own.
+    func verdict(for key: NewestAskKey) -> NewestAskKey.Verdict { key.validate(system: SystemShortcuts.reserved(), conn: ConnOwnKeys.all()) }
+
+    /// Make the registration with the system match the setting: registered while a key is chosen, given back when it is off. A scripted launch never registers the person's saved key (the system's keys
+    /// are the person's, not a test's); a check passes `scripted: true` for the one key of its own.
+    func applyNewestAskKey(scripted: Bool = false) {
+        guard let key = newestAskKey, scripted || !config.runsInBackground else { globalKey.unregister(); newestAskKeyOutcome = nil; return }
+        newestAskKeyOutcome = globalKey.register(key) { [weak self] in self?.lastNewestAsk = self?.bringToNewestAsk() }
+    }
+
+    /// Choose the key, or nil to turn it off. A key another app holds is refused and the setting stays as it was; the outcome says so.
+    @discardableResult
+    func setNewestAskKey(_ key: NewestAskKey?, scripted: Bool = false) -> GlobalHotKey.Outcome? {
+        let before = newestAskKey
+        newestAskKey = key
+        applyNewestAskKey(scripted: scripted)
+        if let outcome = newestAskKeyOutcome, outcome != .registered {
+            newestAskKey = before
+            applyNewestAskKey(scripted: scripted)
+            return outcome
+        }
+        if let key = key { Self.defaults.set(key.defaultsString, forKey: Self.newestAskKeySetting) } else { Self.defaults.removeObject(forKey: Self.newestAskKeySetting) }
+        return newestAskKeyOutcome
+    }
+
+    /// The menu's line about the key.
+    var newestAskKeyLine: String {
+        guard let key = newestAskKey else { return "Key: off" }
+        switch newestAskKeyOutcome {
+        case .registered?: return "Key: \(key.display)"
+        case .taken?: return "Key: \(key.display) (another app has it)"
+        case .failed?: return "Key: \(key.display) (the system refused it)"
+        case nil: return "Key: \(key.display)"
+        }
+    }
+
+    /// The key went down. Bring Conn to the front (unless this is a background launch or `activate` is false), then open the newest unread ask of a live pane the way a click on its row does: the agent is selected,
+    /// the ask is read, and the reader column shows the reply that asks, or the answer sheet when the ask has one. Only this Mac's asks: the reader column cannot open another machine's conversation. With no
+    /// unread ask of this Mac the next agent that waits on the person opens (any machine), as Cmd+J does; with none a notice says so.
+    @discardableResult
+    func bringToNewestAsk(activate: Bool = true) -> NewestAskOutcome {
+        if activate && !config.runsInBackground {
+            NSApp.unhide(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            if let w = Capture.mainWindow() ?? NSApp.windows.first(where: { $0.canBecomeMain }) { if w.isMiniaturized { w.deminiaturize(nil) }; w.makeKeyAndOrderFront(nil) }
+        }
+        if let ask = NewestAsk.pick(openAsks.visible().filter { $0.key.machine == primaryMachineID }, livePanes: Set(fleet.agents.map(\.id))), let agent = fleet.agent(ask.ref) {
+            let sheet = ask.hasAnswerSheet && !watchOn && !nativeReaderOn ? ReaderPage.sheetAddress(besides: web.baseURL(.reader), session: ask.session) : nil
+            sidebarOpenAgent(agent, sheet: sheet)
+            return .ask(ask, sheet: sheet != nil)
+        }
+        if nextWaitingTarget() != nil { jumpToNextWaiting(); return .waiting }
+        toast("Nothing is waiting on you")
+        return .nothing
     }
 
     /// Type the keys that move the embedded client to `target` and confirm it got there (the sidebar, the lens and the Watch bar). The embedded client is the first
@@ -1425,5 +1633,6 @@ final class AppModel: ObservableObject {
         stopRemoteClients()       // every `herdr --remote` client of this copy
         fleetShutdown()           // the other machines' stores, watches and tunnels
         remote?.stop()            // the tunnel's ssh and its socket go with the app
+        privacyWatch.stop()       // its `log stream` child ends with Conn
     }
 }

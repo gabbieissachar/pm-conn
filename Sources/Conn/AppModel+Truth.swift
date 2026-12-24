@@ -36,7 +36,7 @@ extension AppModel {
         let written = transcriptID(for: a).flatMap { transcripts.writtenAt($0) }
         let mark = AgentMarks.classify(state: a.state, heardAt: source.heardAt(a.pane), writtenAt: written, link: source.link, linkSince: source.linkSince,
                                        now: now, quietAfter: quietAfter)
-        return AgentRowStatus.make(agent: a, mark: mark, promptShown: isPermissionPrompt(a), now: now)
+        return AgentRowStatus.make(agent: a, mark: mark, promptShown: isPermissionPrompt(a), waitsOnMacOS: isWaitingOnMacOS(a), now: now)
     }
 
     /// The session whose log speaks for a row: a working agent on this Mac that Herdr names a session for. nil: Herdr's clock alone.

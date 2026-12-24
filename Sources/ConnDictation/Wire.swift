@@ -21,6 +21,10 @@ public enum DictationPageMessage: Equatable, Sendable {
     /// An edit of dictated text settled (Send, leaving the box, the next press): see `ReplacementLearner`.
     /// `edited` is true only when the box got real keyboard or pointer input since the words landed (the page's script checks `isTrusted`), so a page's own script cannot teach the table.
     case settle(landed: String, final: String, start: Int, end: Int, cleaned: Bool, edited: Bool)
+    /// Whether a press on this page has a box to go into (the page's own message box, or a registered box that has the keyboard focus). The chord starts the microphone only for a page that said yes.
+    case target(Bool)
+    /// The "Open System Settings" button on the "cannot use the microphone" note.
+    case openSettings
 
     public static let maxText = 20_000
     public static let maxNames = 200
@@ -49,6 +53,10 @@ public enum DictationPageMessage: Equatable, Sendable {
                   let start = (d["start"] as? NSNumber)?.intValue, let end = (d["end"] as? NSNumber)?.intValue,
                   start >= 0, end >= start, end <= landed.utf16.count else { return nil }
             return .settle(landed: landed, final: final, start: start, end: end, cleaned: (d["cleaned"] as? Bool) ?? false, edited: (d["edited"] as? Bool) ?? false)
+        case "target":
+            guard let on = d["on"] as? Bool else { return nil }
+            return .target(on)
+        case "openSettings": return .openSettings
         default: return nil
         }
     }
@@ -63,7 +71,8 @@ public enum DictationPageEvent: Equatable, Sendable {
     /// `synthetic`: a check's own events (made by script, so not "trusted" by the browser) are accepted. Always false in a person's launch.
     case config(language: DictationLanguage, chord: String, synthetic: Bool = false)
     /// `handsFree`: the press in this state is hands-free (listening goes on until it is stopped), so the page shows it and says how to stop.
-    case state(DictationPageState, note: String?, warn: Bool, handsFree: Bool = false)
+    /// `settings`: the note is about the microphone being off for Conn, so the page adds an "Open System Settings" button and keeps the note until it is cleared.
+    case state(DictationPageState, note: String?, warn: Bool, handsFree: Bool = false, settings: Bool = false)
     /// The words so far: `settled` will not change, `live` may.
     case text(settled: String, live: String)
     /// The press is over and this is what was heard, after the replacement table. `press` numbers the press, so a cleanup's answer that comes after the next press began is told from this one's.
@@ -77,8 +86,9 @@ public enum DictationPageEvent: Equatable, Sendable {
         switch self {
         case let .config(language, chord, synthetic):
             return ["e": "config", "lang": language.rawValue, "chord": chord, "synthetic": synthetic]
-        case let .state(state, note, warn, handsFree):
+        case let .state(state, note, warn, handsFree, settings):
             var d: [String: Any] = ["e": "state", "s": state.rawValue, "warn": warn, "hands": handsFree]
+            if settings { d["settings"] = true }
             if let note = note { d["note"] = note }
             return d
         case let .text(settled, live):

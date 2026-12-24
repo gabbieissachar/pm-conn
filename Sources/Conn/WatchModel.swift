@@ -56,6 +56,15 @@ final class WatchModel: ObservableObject {
     /// column's source and build cache). Both are needed for a native column; with either missing a column is a web view, as before.
     var useNativeColumns: () -> Bool = { false }
     var makeNativeModel: (() -> ReaderModel)?
+    /// A session that opens on the web page (a conversation of another machine): its column is a web view also with the native reader on. The app sets it.
+    var needsWebPage: (String) -> Bool = { _ in false }
+    /// Let go of the native panes of sessions that turn out to need the web page (a column made before the reader's list was read): the next draw makes a web one.
+    func dropNativePanesNeedingWebPage() {
+        let late = layout.slots.compactMap { $0 }.filter { panes[$0.id] is NativeColumnPane && needsWebPage($0.session) }
+        guard !late.isEmpty else { return }
+        for column in late { dropPane(column.id) }
+        objectWillChange.send()
+    }
     /// Whether any column holds a native pane (the open asks are then read from the full Reader page, as with the native Reader column).
     var hasNativePanes: Bool { panes.values.contains { $0 is NativeColumnPane } }
     /// The columns' message bars read the agents' state again (a permission prompt came or went, slice E2).
@@ -188,9 +197,12 @@ final class WatchModel: ObservableObject {
         return makePane(column, message: nil)
     }
 
+    /// How a column's native reader is made for this session; nil when its column is a web view.
+    private func nativeMaker(for session: String) -> (() -> ReaderModel)? { useNativeColumns() && !needsWebPage(session) ? makeNativeModel : nil }
+
     @discardableResult
     private func makePane(_ column: WatchColumn, message: String?) -> WatchPane {
-        if useNativeColumns(), let make = makeNativeModel {
+        if let make = nativeMaker(for: column.session) {
             let n = NativeColumnPane(model: make(), session: column.session, message: message, hidden: attention.isHidden(column.session))
             let id = column.id
             n.onUse = { [weak self] in self?.used(columnID: id) }
@@ -237,8 +249,13 @@ final class WatchModel: ObservableObject {
         case .freeSlot:
             makePane(column, message: ask)
         case .replaced:
-            // The same column and view, loaded again on the new session, so the old conversation does not stay in memory.
-            if let p = panes[column.id] { p.show(session: column.session, message: ask, reload: true) } else { makePane(column, message: ask) }
+            // The same column, and the same view when it is of the kind the new session needs, loaded again so the old conversation does not stay in memory.
+            if let p = panes[column.id], (p is NativeColumnPane) == (nativeMaker(for: column.session) != nil) {
+                p.show(session: column.session, message: ask, reload: true)
+            } else {
+                dropPane(column.id)
+                makePane(column, message: ask)
+            }
         }
         flashes[column.id, default: 0] += 1
         layoutChanged(forgetting: left(before))

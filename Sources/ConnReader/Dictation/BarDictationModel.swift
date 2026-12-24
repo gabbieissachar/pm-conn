@@ -20,7 +20,7 @@ import ConnDictation
     /// The stages of a press, as the page's script keeps them (the cleanup is a note, not a stage: the press is over by then).
     public enum Phase: Equatable, Sendable { case idle, preparing, listening, finishing }
 
-    /// The line under the box. `hasUndo` is the "Cleaned up." line that carries one Undo.
+    /// The line over the box. `hasUndo` is the "Cleaned up." line that carries one Undo.
     public struct Note: Equatable, Sendable {
         public var text: String
         public var warn: Bool
@@ -83,9 +83,11 @@ import ConnDictation
     // MARK: limits (the page's own)
 
     /// A press nobody ends (the engine's owner gone, a stalled engine) lets go of the box after this long.
-    public static let pressLimitSeconds = 120.0
-    /// Hands-free keeps its words at the limit: the model asks to finish and gives up only if nothing answers within this time.
-    public static let finishGraceSeconds = 15.0
+    /// A backstop behind the Mac controller's own limit (120 s), which says why it stopped: were the two equal, this one, started first, would end the press in silence.
+    public static let pressLimitSeconds = 125.0
+    /// A press that is finishing, or that was asked to finish at the limit, gives up only if nothing answers within this time.
+    /// A backstop behind the Mac controller's own grace time (15 s), for the same reason.
+    public static let finishGraceSeconds = 20.0
 
     // MARK: internal state (the page's `S`)
 
@@ -155,7 +157,8 @@ import ConnDictation
         case let .config(language, chord, _):
             self.language = language
             self.chord = chord
-        case let .state(state, note, warn, handsFree):
+        // The last value asks for an "Open System Settings" button (the microphone is off for Conn). This bar shows the note and has no such button yet.
+        case let .state(state, note, warn, handsFree, _):
             receiveState(state, note: note, warn: warn, handsFree: handsFree)
         case let .text(settled, live):
             guard phase != .idle else { return }
@@ -179,7 +182,7 @@ import ConnDictation
         case .listening:
             if phase != .idle { phase = .listening; setHands(handsFree) }
         case .finishing:
-            if phase != .idle { phase = .finishing; setHands(false) }
+            if phase != .idle { phase = .finishing; setHands(false); watch(for: Self.finishGraceSeconds) { $0.abandon() } }
         case .cleaning:
             setNote(text ?? "Cleaning up\u{2026}", warn: false, seconds: 0)
             cleaningNote = true
@@ -195,15 +198,20 @@ import ConnDictation
 
     private func begin() -> Bool {
         guard phase == .idle, let box = box else { return false }
-        guard box.isEditable else { setNote("The message box is busy right now.", warn: true, seconds: 4); return false }
+        // Marked text belongs to the input method (Vietnamese Telex): a press that wrote over it would lose it.
+        guard box.isEditable, !box.isComposing else { setNote(Self.busy, warn: true, seconds: 4); return false }
+        // The last press's line goes first: what settling its edit says ("Learned …") comes back at once on the Mac, and must stay.
+        setNote(nil, warn: false, seconds: 0)
         settle()
         closeCards()
         undoState = nil; cleaned = false; landed = nil
         anchor(box)
+        #if os(macOS)
+        // A click on the mic leaves the keyboard where it was, and Escape reaches the press only through the box. Not on the iPhone: it has no Escape, and this would raise its keyboard.
+        box.focus()
+        #endif
         phase = .preparing
-        watchdog?.cancel()
-        watchdog = timers.after(Self.pressLimitSeconds) { [weak self] in self?.giveUp() }
-        setNote(nil, warn: false, seconds: 0)
+        watch(for: Self.pressLimitSeconds) { $0.giveUp() }
         dictated = DictatedWords(settled: start..<start, live: start..<start)
         return true
     }
@@ -235,18 +243,24 @@ import ConnDictation
         dictated = phase == .idle ? nil : DictatedWords(settled: min(start, kept)..<min(settledEnd, kept), live: min(settledEnd, kept)..<min(end, kept))
     }
 
+    /// The one timer of a press: each stage's limit replaces the one before it.
+    private func watch(for seconds: Double, _ action: @escaping @MainActor (BarDictationModel) -> Void) {
+        watchdog?.cancel()
+        watchdog = timers.after(seconds) { [weak self] in
+            guard let self = self else { return }
+            action(self)
+        }
+    }
+
     /// A press that never ends lets go of the box after the limit. Hands-free keeps its words: it asks to finish and only gives up if nothing answers.
     private func giveUp() {
+        guard hands else { abandon(); return }
+        watch(for: Self.finishGraceSeconds) { $0.abandon() }
+        host?.send(.finish)
+    }
+
+    private func abandon() {
         guard phase != .idle else { return }
-        if hands {
-            host?.send(.finish)
-            watchdog = timers.after(Self.finishGraceSeconds) { [weak self] in
-                guard let self = self, self.phase != .idle else { return }
-                self.host?.send(.cancel)
-                self.finishPress(cancelled: true)
-            }
-            return
-        }
         host?.send(.cancel)
         finishPress(cancelled: true)
     }
@@ -325,9 +339,13 @@ import ConnDictation
         cards.append(card)
     }
 
+    private static let busy = "The message box is busy right now."
+
     /// The Use it button of the card for `pass`: the dictated words are replaced by the cleaned ones, everything else in the box stays, and one Undo is offered.
     public func useProposal(pass: String) {
         guard let card = cards.first(where: { $0.pass == pass }) else { return }
+        // A box that takes no words (another bar's press, a message in its Undo window) keeps the card for later and says why.
+        guard box?.isEditable != false else { setNote(Self.busy, warn: true, seconds: 4); return }
         guard let box = box, stillThere(), let l = landed else { closeCards(); return }
         undoState = Undo(value: box.text, landed: l, selection: box.selection)
         let n = Self.length(box.text)
@@ -349,7 +367,7 @@ import ConnDictation
 
     /// Undo gives the dictated words back only while the box is as the cleanup left it; after any other change it is off, so it never writes over what was typed or sent since.
     public func undo() {
-        guard let box = box, let u = undoState else { return }
+        guard let box = box, box.isEditable, let u = undoState else { return }
         guard stillThere() else {
             clearUndo()
             setNote("The box changed, so Undo is off.", warn: false, seconds: 4)
@@ -405,10 +423,11 @@ import ConnDictation
     }
 
     /// The mic went up. How long it was down tells a tap from a hold; an `interrupted` pointer (taken away) has no honest length, which the engine's owner takes as a hold.
-    public func micUp(interrupted: Bool = false) {
+    /// `heldFor` is the length by the pointer events' own times, where the view has them: a main thread that was busy between the two would turn a tap into a hold, or a hold into a tap.
+    public func micUp(interrupted: Bool = false, heldFor: TimeInterval? = nil) {
         guard held else { return }
         held = false
-        host?.send(.stop(heldFor: interrupted ? nil : max(0, clock() - downAt)))
+        host?.send(.stop(heldFor: interrupted ? nil : max(0, heldFor ?? clock() - downAt)))
     }
 
     /// The EN/VI chip. Only between presses.
@@ -419,20 +438,24 @@ import ConnDictation
     }
 
     /// Escape. Taken (true) only while a press is getting ready or listening: it ends the press and throws its words away.
+    /// While an input method has marked text the Escape is its own, as Enter is.
     @discardableResult public func escape() -> Bool {
-        guard phase == .preparing || phase == .listening else { return false }
+        guard box?.isComposing != true, phase == .preparing || phase == .listening else { return false }
         host?.send(.cancel)
         finishPress(cancelled: true)
         return true
     }
 
-    /// Enter or Send (or Add) in the bar. While hands-free is on it stops the dictation and keeps its words, and the send must not happen (true: swallow it). Otherwise the edit of
-    /// the dictated words settles and the send goes ahead (false).
+    /// Enter or Send (or Add) in the bar. While a press is on the send must not happen (true: swallow it), so half-recognised words never go out: hands-free stops and keeps its words,
+    /// a press that is finishing is let finish. Otherwise the edit of the dictated words settles and the send goes ahead (false).
     /// `isComposing` is true while an input method has marked text in the box (Vietnamese Telex, for one): the Enter then belongs to the input method, as the page's `isComposing` test
     /// says, so nothing happens and the send is not swallowed.
     public func sendRequested(isComposing: Bool = false) -> Bool {
         if isComposing { return false }
-        if hands { host?.send(.finish); return true }
+        if phase != .idle {
+            if hands { host?.send(.finish) }
+            return true
+        }
         settle()
         return false
     }

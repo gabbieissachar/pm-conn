@@ -109,6 +109,21 @@ async function lab(body, { behave = {}, now, seen = [] } = {}) {
       const jobs = tools.abs('state/workspace-organizer/switch-jobs');
       return path.join(jobs, fs.readdirSync(jobs).sort().pop());
     },
+    // Ends the runner and the tool it started. The runner writes both ids just after it starts the tool, so on a slow Mac the tool's first
+    // progress line can be there before them.
+    killRun: async () => {
+      const file = path.join(api.jobDir(), 'state.json');
+      for (let turn = 0; turn < 500; turn += 1) {
+        const runner = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+        if (runner.child_pid) {
+          process.kill(runner.pid, 'SIGKILL');
+          process.kill(runner.child_pid, 'SIGKILL');
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error('the runner never wrote the ids of its processes');
+    },
   };
   try {
     await body(api);
@@ -225,12 +240,10 @@ test('status: a tool that stops before a session says why, and nothing was typed
 });
 
 test('status: a run whose processes are gone is stopped, and a stopped old agent gets the copy command', async () => {
-  await lab(async ({ preview, run, until, jobDir }) => {
+  await lab(async ({ preview, run, until, killRun }) => {
     await run(await preview([P2]));
     await until((found) => found.sessions[0].state === 'switching', 'switching');
-    const runner = JSON.parse(fs.readFileSync(path.join(jobDir(), 'state.json'), 'utf8'));
-    process.kill(runner.pid, 'SIGKILL');
-    process.kill(runner.child_pid, 'SIGKILL');
+    await killRun();
     const job = await until((found) => found.state === 'stopped', 'stopped');
     const [row] = job.sessions;
     assert.equal(row.state, 'stopped');
@@ -241,36 +254,30 @@ test('status: a run whose processes are gone is stopped, and a stopped old agent
 });
 
 test('status: a run that died after a handoff was written offers that handoff, not a copy of the whole session', async () => {
-  await lab(async ({ preview, run, until, jobDir }) => {
+  await lab(async ({ preview, run, until, killRun }) => {
     await run(await preview([P2]));
     await until((found) => found.sessions[0].typed.includes('/exit'), 'after /exit');
-    const runner = JSON.parse(fs.readFileSync(path.join(jobDir(), 'state.json'), 'utf8'));
-    process.kill(runner.pid, 'SIGKILL');
-    process.kill(runner.child_pid, 'SIGKILL');
+    await killRun();
     const job = await until((found) => found.state === 'stopped', 'stopped');
     assert.deepEqual(job.sessions[0].resume, [{ say: "Look at the pane. Once the old agent has stopped, start a fresh Claude under account 'personal' there and have it read this handoff.", copy: '/made/up/handoff.md', where: 'file' }]);
   }, { behave: { record: { 'wX:p2': { document: '/made/up/handoff.md' } } } });
 });
 
 test('status: a run that died after the fresh Claude was started, before it was told anything, says what to have it read', async () => {
-  await lab(async ({ preview, run, until, jobDir }) => {
+  await lab(async ({ preview, run, until, killRun }) => {
     await run(await preview([P2]));
     await until((found) => found.sessions[0].typed.includes('the command that starts a fresh Claude'), 'after the start line');
-    const runner = JSON.parse(fs.readFileSync(path.join(jobDir(), 'state.json'), 'utf8'));
-    process.kill(runner.pid, 'SIGKILL');
-    process.kill(runner.child_pid, 'SIGKILL');
+    await killRun();
     const job = await until((found) => found.state === 'stopped', 'stopped');
     assert.deepEqual(job.sessions[0].resume, [{ say: "Look at the pane. Once Claude is up under account 'personal' there, have it read this handoff.", copy: '/made/up/handoff.md', where: 'file' }]);
   }, { behave: { record: { 'wX:p2': { document: '/made/up/handoff.md', resume_typed_at: 't' } } } });
 });
 
 test('status: a run that died once the handoff message was recorded does not call it delivered, and offers the handoff', async () => {
-  await lab(async ({ preview, run, until, jobDir }) => {
+  await lab(async ({ preview, run, until, killRun }) => {
     await run(await preview([P2]));
     await until((found) => found.sessions[0].typed.includes('the message to read the handoff'), 'after the message is recorded');
-    const runner = JSON.parse(fs.readFileSync(path.join(jobDir(), 'state.json'), 'utf8'));
-    process.kill(runner.pid, 'SIGKILL');
-    process.kill(runner.child_pid, 'SIGKILL');
+    await killRun();
     const job = await until((found) => found.state === 'stopped', 'stopped');
     assert.deepEqual(job.sessions[0].resume, [{ say: "Look at the pane: it should show Claude under account 'personal' reading its handoff. If the conversation does not show the message, have Claude read this handoff.", copy: '/made/up/handoff.md', where: 'file' }]);
   }, { behave: { record: { 'wX:p2': { document: '/made/up/handoff.md', resume_typed_at: 't', prompt_sent_at: 't' } } } });

@@ -1,5 +1,6 @@
 // The linked machines' line in the window toolbar (README "Linked machines in the title bar"). The reader's lite index names each
 // linked machine and whether it answers; Conn reads it (GETs only, on the native reader's source) and draws `MachineLine`'s words.
+// The same read says which conversations of those machines the reader lists (`takeIndex`, README "Machines").
 // The same line under the header of a reader page inside Conn is hidden (`WebBox.hideMachineLine`): there it read as a label of the
 // open conversation. A fixture launch has no server and reads nothing.
 import SwiftUI
@@ -15,11 +16,11 @@ extension AppModel {
             while let shown = self.map({ $0.windowVisible }) {
                 if shown, Date() >= due {
                     do {
-                        let lines = MachineLine.lines(try await source.index().machines)
+                        let index = try await source.index()
                         failures = 0
-                        self?.showMachineLines(lines)
+                        self?.takeIndex(index)
                         // A node with no links never has a line: it is asked less often.
-                        due = Date().addingTimeInterval(lines.isEmpty ? 60 : 10)
+                        due = Date().addingTimeInterval(MachineLine.lines(index.machines).isEmpty ? 60 : 10)
                     } catch {
                         failures += 1
                         // One refused read is a reader that is restarting; two in a row and "up" is no longer known.
@@ -30,6 +31,14 @@ extension AppModel {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
+    }
+
+    /// What one read of the reader's index says about the linked machines: the toolbar's lines, and which of their conversations the reader lists (only the merged index has any).
+    func takeIndex(_ index: LiveIndex) {
+        showMachineLines(MachineLine.lines(index.machines))
+        takeFarSessions(FarSessions(index.conversations.compactMap { e in
+            e.machine.flatMap { MachineID($0) }.map { FarSessions.Conversation(machine: $0, ids: [e.id] + e.ids.filter { $0 != e.id }, pane: e.pane) }
+        }))
     }
 
     func showMachineLines(_ lines: [MachineLine]) { if lines != machineLines { machineLines = lines } }

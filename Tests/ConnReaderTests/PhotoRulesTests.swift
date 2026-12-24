@@ -130,7 +130,7 @@ final class TestQueue: @unchecked Sendable {
         let (store, list) = photos("a.png", "b.png", "c.png")
         let up = FixtureUploader { name, _ in UploadedPhoto(id: name.replacingOccurrences(of: ".png", with: "") + ".id") }
         var steps: [String] = []
-        let ids = try await store.uploadAll("s1", keys: list.map(\.key), using: up, step: { steps.append("step \($0)/\($1)") })
+        let ids = try await store.uploadAll("s1", keys: list.map(\.key), machine: nil, using: up, step: { steps.append("step \($0)/\($1)") })
         let awaited1 = await up.uploads
         #expect(awaited1 == ["a.png", "b.png", "c.png"])
         #expect(steps == ["step 1/3", "step 2/3", "step 3/3", "step 0/3"], "step 0 says the uploads are done before the send starts")
@@ -141,7 +141,7 @@ final class TestQueue: @unchecked Sendable {
         let store = PhotoStore()
         let up = FixtureUploader()
         var steps = 0
-        let ids = try await store.uploadAll("s1", keys: [], using: up, step: { _, _ in steps += 1 })
+        let ids = try await store.uploadAll("s1", keys: [], machine: nil, using: up, step: { _, _ in steps += 1 })
         let awaited2 = await up.uploads
         #expect(ids.isEmpty && steps == 0 && awaited2.isEmpty)
     }
@@ -154,13 +154,13 @@ final class TestQueue: @unchecked Sendable {
             return UploadedPhoto(id: name + ".id")
         }
         let keys = list.map(\.key)
-        do { _ = try await store.uploadAll("s1", keys: keys, using: up, step: { _, _ in }); Issue.record("should have thrown") } catch let e as PhotoUploadError { #expect(e.words.hasPrefix("bad.png is not a PNG")) }
+        do { _ = try await store.uploadAll("s1", keys: keys, machine: nil, using: up, step: { _, _ in }); Issue.record("should have thrown") } catch let e as PhotoUploadError { #expect(e.words.hasPrefix("bad.png is not a PNG")) }
         let awaited3 = await up.uploads
         #expect(awaited3 == ["a.png", "bad.png"], "the third waits and nothing is sent")
         let held = store.list("s1")
         #expect(held[0].id == "a.png.id" && held[1].id == nil && held[1].error.contains("not saved"))
         flag.fail = false
-        let ids = try await store.uploadAll("s1", keys: keys, using: up, step: { _, _ in })
+        let ids = try await store.uploadAll("s1", keys: keys, machine: nil, using: up, step: { _, _ in })
         let awaited4 = await up.uploads
         #expect(awaited4 == ["a.png", "bad.png", "bad.png", "c.png"], "a.png is not uploaded twice")
         #expect(ids == ["a.png.id", "bad.png.id", "c.png.id"] && store.list("s1")[1].error == "")
@@ -170,14 +170,45 @@ final class TestQueue: @unchecked Sendable {
         let (store, list) = photos("a.png", "b.png")
         let up = FixtureUploader()
         let keys = list.map(\.key)
-        _ = try await store.uploadAll("s1", keys: keys, using: up, step: { _, _ in })
-        _ = try await store.uploadAll("s1", keys: keys, using: up, step: { _, _ in })
+        _ = try await store.uploadAll("s1", keys: keys, machine: nil, using: up, step: { _, _ in })
+        _ = try await store.uploadAll("s1", keys: keys, machine: nil, using: up, step: { _, _ in })
         let awaited5 = await up.uploads
         #expect(awaited5 == ["a.png", "b.png"], "the retry uploads nothing again")
         store.forgetIDs("s1", keys: keys)
         #expect(store.list("s1").map(\.id) == [nil, nil])
-        _ = try await store.uploadAll("s1", keys: keys, using: up, step: { _, _ in })
+        _ = try await store.uploadAll("s1", keys: keys, machine: nil, using: up, step: { _, _ in })
         let awaited6 = await up.uploads
         #expect(awaited6 == ["a.png", "b.png", "a.png", "b.png"], "so the next try uploads them again")
+    }
+
+    // MARK: A photo for another machine
+
+    @Test func anIdSavedOnOneMachineIsNeverNamedToAnother() async throws {
+        let (store, list) = photos("a.png")
+        let up = FixtureUploader()
+        let keys = list.map(\.key)
+        _ = try await store.uploadAll("s1", keys: keys, machine: nil, using: up, step: { _, _ in })
+        #expect(store.list("s1")[0].savedOn == nil)
+        _ = try await store.uploadAll("s1", keys: keys, machine: "sigma", using: up, step: { _, _ in })
+        _ = try await store.uploadAll("s1", keys: keys, machine: "sigma", using: up, step: { _, _ in })
+        #expect(store.list("s1")[0].savedOn == "sigma")
+        _ = try await store.uploadAll("s1", keys: keys, machine: nil, using: up, step: { _, _ in })
+        let machines = await up.machines
+        #expect(machines == [nil, "sigma", nil], "kept for its machine, uploaded again for another")
+        store.forgetIDs("s1", keys: keys)
+        #expect(store.list("s1")[0].id == nil && store.list("s1")[0].savedOn == nil)
+    }
+
+    @Test func aFarUploadNamesItsMachine() async throws {
+        let writer = FixtureReaderWriter { _, _ in ReaderReply(status: 200, body: Data(#"{"status":"ok","id":"f.png","bytes":1,"type":"image/png","machine":"sigma"}"#.utf8)) }
+        let up = HTTPPhotoUploader(writer: writer)
+        #expect(try await up.upload(name: "a.png", data: Data([1]), machine: "sigma") == UploadedPhoto(id: "f.png", bytes: 1, type: "image/png"))
+        _ = try await up.upload(name: "a.png", data: Data([1]), machine: nil)
+        do { _ = try await up.upload(name: "a.png", data: Data([1]), machine: ""); Issue.record("should have thrown") } catch let e as PhotoUploadError {
+            #expect(e.words == "a.png was not uploaded: no machine is named for this conversation.")
+        }
+        let calls = await writer.calls
+        #expect(calls.count == 2, "a machine that is no id is never posted, and never saved here instead")
+        #expect(calls.map { $0.json?["machine"] as? String } == ["sigma", nil])
     }
 }

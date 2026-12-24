@@ -1,7 +1,13 @@
-// Dictation for the reader page's message box (README "Dictation in the reader's message box"). Conn injects this script into the pages it shows (the Reader pane and
-// every Watch column), in a content world of its own: it reads and writes the page's DOM and nothing else of the page, and talks to Conn through one message handler.
+// Dictation for the reader page's message box and for the other text boxes the reader's pages show (README "Dictation in the reader's message box"). Conn injects this
+// script into the pages it shows (the Reader pane and every Watch column, and the answer sheet and the Tasks board, which open in the same boxes), in a content world of its
+// own: it reads and writes the page's DOM and nothing else of the page, and talks to Conn through one message handler.
 // Conn owns the engine, the settings, the names and the replacement table; this script is the page's half: a mic button and an EN/VI chip beside the box, the live
 // words (settled ones normal, live ones dimmed), the cleanup card and the report of an edit that Conn learns replacements from.
+//
+// Which boxes: a small registry (`BOXES`) names them: the message box (`#dock-text`), the answer sheet's "Write my own" and correction boxes, and the Tasks board card's message
+// box. A press goes into the registered box that has the focus when it starts, else the page's default box (the message box, or the board's message box). The message box has
+// its mic from the start; another box gets one when it gets the focus (no observer, no timer). A box the page draws again during a press (the sheet does after each pick) is found
+// again by its slot; one that is gone when the words land hands them to the default box with a note, or the words are not kept and the page says so.
 //
 // Two ways to talk, decided by Conn's one state machine (`PushToTalk`): hold the mic button and let go (push to talk), or tap it and it keeps listening until the next tap
 // (hands-free). This script only reports the button going down and up, with how long it was down (its own clock, `event.timeStamp`), and draws what Conn says the state is.
@@ -19,11 +25,78 @@
     lang: "en", chord: "", phase: "idle", synthetic: false, edited: false,
     before: "", after: "", lead: "", tail: "", dictated: "",
     start: 0, mirror: null, saved: null, watchdog: 0, internal: false, hands: false, handsHint: false, held: false, downAt: 0, windowWired: false, onResize: null, onScroll: null, scheme: null, onScheme: null,
-    landed: null, landedPress: 0, cleaned: false, undo: null, undoNote: false, cards: {}, noteTimer: 0, namesAt: 0
+    landed: null, landedPress: 0, cleaned: false, undo: null, undoNote: false, cards: {}, noteTimer: 0, namesAt: 0,
+    target: null, slot: "", pending: null, pendingAt: 0, readyTimer: 0, blocked: null, mirrorBox: null, readyPosted: false, bound: typeof WeakSet === "function" ? new WeakSet() : null, onPageScroll: null
   };
   var els = {};
 
-  function box() { return document.getElementById("dock-text"); }
+  // ---------------------------------------------------------------- the boxes this script may dictate into
+  // `match` picks a registered box; `send` is what sends its words (a hands-free press ends instead of sending); `fallback` marks the page's own message box, where a press goes when
+  // no registered box has the focus; `slot` names a box so it can be found again after the page draws it again. A page lists only what it has: an answer sheet has no fallback.
+  var BOXES = [
+    { kind: "message", match: "#dock-text", send: "#dock-send, #dock-add", fallback: true, acts: ".dock-acts", copy: "#dock-copy",
+      find: function () { return document.getElementById("dock-text"); } },
+    { kind: "sheet", match: "textarea.other", send: "#send",
+      slot: function (el) { var c = el.closest && el.closest(".card"), k = c && c.querySelector(".key"); return k ? k.textContent.trim() : ""; },
+      findSlot: function (slot) {
+        var cards = document.querySelectorAll(".card");
+        for (var i = 0; i < cards.length; i += 1) {
+          var k = cards[i].querySelector(".key");
+          if (k && k.textContent.trim() === slot) { var t = cards[i].querySelector("textarea.other"); if (t) return t; }
+        }
+        return null;
+      } },
+    { kind: "board", match: ".cmp-row > textarea", send: ".cmp-row button", fallback: true, acts: ".cmp-acts",
+      find: function () { return document.querySelector(".cmp-row > textarea"); } }
+  ];
+  function visible(el) { return !!(el && el.isConnected && el.getClientRects().length); }
+  function entryOf(el) {
+    if (!el || !el.matches) return null;
+    for (var i = 0; i < BOXES.length; i += 1) { if (el.matches(BOXES[i].match)) return BOXES[i]; }
+    return null;
+  }
+  function entryOfKind(kind) { for (var i = 0; i < BOXES.length; i += 1) { if (BOXES[i].kind === kind) return BOXES[i]; } return null; }
+  function messageBox() { return document.getElementById("dock-text"); }
+  // The page's own box, where a press goes when no registered box has the focus: the message box, else the board's.
+  function defaultBox() {
+    for (var i = 0; i < BOXES.length; i += 1) {
+      if (!BOXES[i].fallback) continue;
+      var el = BOXES[i].find();
+      if (visible(el)) return el;
+    }
+    return null;
+  }
+  // The registered box that has the keyboard focus, if any.
+  function focusedBox() { var a = document.activeElement; return a && entryOf(a) && visible(a) ? a : null; }
+  function slotOf(el) { var e = entryOf(el); return e ? e.kind + ":" + (e.slot ? e.slot(el) : "") : ""; }
+  function findSlot(slot) {
+    var at = slot.indexOf(":"), e = at < 0 ? null : entryOfKind(slot.slice(0, at));
+    if (!e) return null;
+    var found = e.findSlot ? e.findSlot(slot.slice(at + 1)) : (e.find ? e.find() : null);
+    return visible(found) ? found : null;
+  }
+  // The box a press is for: the one it began in (found again when the page drew it again); with no press yet, the page's own box.
+  function box() {
+    var t = S.target;
+    if (t) {
+      if (t.isConnected) return t;
+      var again = S.slot ? findSlot(S.slot) : null;
+      if (again) { S.target = again; return again; }
+      return null;
+    }
+    return defaultBox();
+  }
+  // Conn is told whether a press could go anywhere on this page, so the chord never opens the microphone for a page that has nowhere to put the words.
+  function postReady() {
+    // A press that is running counts as having its box even while the keyboard has gone elsewhere (a click on another card of the sheet moves it): Conn keeps the press's keys working.
+    var d = defaultBox();
+    // The page's own box gets its mic as soon as it is on the page (the board draws its message box with a card), as the reader's message box has had its mic from the load.
+    if (d && S.phase === "idle" && !focusedBox() && !mounted(d)) mountAt(d);
+    var on = !!(focusedBox() || d || (S.phase !== "idle" && box()));
+    if (on === S.readyPosted) return;
+    S.readyPosted = on;
+    post({ type: "target", on: on });
+  }
   // Only a real key or pointer starts the microphone, ends a press or teaches a word. The page's own scripts share this DOM and can dispatch events at it, but an event they
   // make is never `isTrusted`. Conn's checks make their events by script, so Conn tells the page to accept those (`synthetic`), which it never does in a person's launch.
   function trusted(e) { return !!e && (e.isTrusted === true || S.synthetic); }
@@ -72,38 +145,62 @@
     ".conn-dict-card .cd-acts { display: flex; gap: 12px; }",
     ".conn-dict-card .cd-acts .cd-use { font-weight: 600; }",
     ".conn-dict-mirror { position: fixed; z-index: 2147483000; pointer-events: none; overflow: hidden; margin: 0; background: none; }",
-    ".conn-dict-mirror .cd-live { opacity: .45; }"
+    ".conn-dict-mirror .cd-live { opacity: .45; }",
+    // A box that is not the message box gets its mic and chip on a line of their own under it (the sheet's boxes are block-level); the board's sits in the box's own row.
+    ".conn-dict.cd-below { display: flex; margin: 4px 0 0; align-items: center; }",
+    ".conn-dict.cd-below #conn-dict-lang { height: 36px; min-width: 34px; font-size: 12px; align-self: auto; border-radius: 10px; }",
+    ".conn-dict-note button { white-space: nowrap; }",
+    // A note for a page whose own note line was drawn away (the answer sheet draws itself again): a small line at the foot of the window.
+    "#conn-dict-toast { position: fixed; z-index: 2147483001; left: 12px; right: 12px; bottom: calc(var(--dock-h, 0px) + 8px); max-width: 520px; margin: 0 auto; box-sizing: border-box; padding: 8px 12px; border: 1px solid var(--line, color-mix(in srgb, CanvasText 25%, transparent)); border-radius: 10px; background: var(--paper, Canvas); color: var(--ink, CanvasText); font-size: 13px; line-height: 1.4; box-shadow: 0 2px 10px rgba(0, 0, 0, .15); display: flex; gap: 8px; align-items: baseline; }",
+    "#conn-dict-toast[hidden] { display: none; }",
+    "#conn-dict-toast.cd-warn { color: var(--open, #c4412e); }",
+    "#conn-dict-toast button { font: inherit; font-size: 12px; border: 0; background: none; color: var(--you, #2d68ad); padding: 0 2px; cursor: pointer; }"
   ].join("\n");
 
   // ---------------------------------------------------------------- mounting
 
-  // The mic goes right after the box. The EN/VI chip goes into the strip above the box (`.dock-acts`, beside Copy) when the page has one, so the box keeps its width in a narrow
-  // column; a page without that strip (the fixture's) gets the chip beside the mic.
-  function mount() {
-    var b = box();
-    if (!b || !b.parentNode) return false;
-    if (document.getElementById("conn-dict-mic") && document.getElementById("conn-dict-lang") && document.getElementById("conn-dict-note")) return true;
+  // The mic goes right after the box. The EN/VI chip goes into the strip above the box (`.dock-acts`, beside Copy; the board's `.cmp-acts`) when the page has one, so the box keeps
+  // its width in a narrow column; a page without that strip (the fixture's, the sheet's) gets the chip beside the mic. The note and the cleanup cards go above the box's row
+  // (the sheet's boxes have no row: they go under the box). One mount at a time: a box that gets the focus takes the mic from the one before it.
+  function mounted(b) {
+    return !!(els.at === b && els.wrap && els.wrap.isConnected && els.mic && els.mic.isConnected && els.note && els.note.isConnected && els.cards && els.cards.isConnected);
+  }
+
+  function mountAt(b) {
+    var e = entryOf(b);
+    if (!e || !b.parentNode) return false;
+    if (mounted(b)) return true;
     ["conn-dict", "conn-dict-lang", "conn-dict-note", "conn-dict-cards"].forEach(function (id) { var o = document.getElementById(id); if (o && o.parentNode) o.parentNode.removeChild(o); });
-    if (!document.getElementById("conn-dict-style")) {
-      var st = make("style", { id: "conn-dict-style" }); st.textContent = CSS; (document.head || document.documentElement).appendChild(st);
-    }
+    ensureStyle();
+    var below = e.kind === "sheet";
     var mic = make("button", { id: "conn-dict-mic", type: "button", "aria-label": "Dictate", "aria-pressed": "false" });
     mic.appendChild(micIcon());
     var lang = make("button", { id: "conn-dict-lang", type: "button", text: S.lang.toUpperCase() });
-    els.mic = mic; els.lang = lang;
-    els.wrap = make("span", { id: "conn-dict", class: "conn-dict" }, [mic]);
+    els.mic = mic; els.lang = lang; els.at = b;
+    els.wrap = make("span", { id: "conn-dict", class: "conn-dict" + (below ? " cd-below" : "") }, [mic]);
     b.parentNode.insertBefore(els.wrap, b.nextSibling);
-    var acts = document.querySelector(".dock-acts");
-    if (acts) { lang.className = "cd-inline"; acts.insertBefore(lang, document.getElementById("dock-copy") || null); }
+    var acts = e.acts ? document.querySelector(e.acts) : null;
+    if (acts) { lang.className = "cd-inline"; acts.insertBefore(lang, (e.copy ? document.querySelector(e.copy) : acts.lastElementChild) || null); }
     else els.wrap.appendChild(lang);
     els.note = make("div", { id: "conn-dict-note", class: "conn-dict-note", role: "status", "aria-live": "polite", hidden: "" });
     els.cards = make("div", { id: "conn-dict-cards" });
-    b.parentNode.parentNode.insertBefore(els.cards, b.parentNode);
-    b.parentNode.parentNode.insertBefore(els.note, b.parentNode);
+    if (below) {
+      b.parentNode.insertBefore(els.cards, els.wrap.nextSibling);
+      b.parentNode.insertBefore(els.note, els.cards);
+    } else {
+      b.parentNode.parentNode.insertBefore(els.cards, b.parentNode);
+      b.parentNode.parentNode.insertBefore(els.note, b.parentNode);
+    }
     paintChrome();
     wireControls();
-    if (S.wired !== b) { S.wired = b; wireBox(b); }
+    bindBox(b, e);
     return true;
+  }
+
+  // The message box's own mount: the page draws it at load, so this runs at load and again when the box is first used.
+  function mount() {
+    var b = messageBox();
+    return !!b && mountAt(b);
   }
 
   function paintChrome() {
@@ -127,18 +224,45 @@
 
   // ---------------------------------------------------------------- notes
 
-  function note(text, warn, seconds) {
-    if (!els.note) return;
+  function ensureStyle() {
+    if (document.getElementById("conn-dict-style")) return;
+    var st = make("style", { id: "conn-dict-style" }); st.textContent = CSS; (document.head || document.documentElement).appendChild(st);
+  }
+
+  // The page's own note line, or, when the page drew it away (the answer sheet draws itself again after each pick), a small line at the foot of the window.
+  function toastNode(create) {
+    var t = document.getElementById("conn-dict-toast");
+    if (!t && create) {
+      ensureStyle();
+      t = make("div", { id: "conn-dict-toast", role: "status", "aria-live": "polite", hidden: "" });
+      (document.body || document.documentElement).appendChild(t);
+    }
+    return t;
+  }
+
+  // `settings`: the note says the microphone is off for Conn, so it carries a button to the page of System Settings that turns it on. Such a note has no timer: it stays until the
+  // access is on (Conn clears it when it comes back to the front) or the next note replaces it.
+  function note(text, warn, seconds, settings) {
+    var inPage = !!(els.note && els.note.isConnected);
+    var other = inPage ? toastNode(false) : els.note;
+    if (other) other.hidden = true;
+    var n = inPage ? els.note : (text ? toastNode(true) : toastNode(false));
     S.undoNote = false;
     S.handsHint = false;
     clearTimeout(S.noteTimer);
-    els.note.textContent = "";
-    els.note.className = "conn-dict-note" + (warn ? " cd-warn" : "");
-    if (!text) { els.note.hidden = true; return; }
-    els.note.appendChild(make("span", { text: text }));
-    els.note.hidden = false;
+    if (!n) return;
+    n.textContent = "";
+    n.className = (n === els.note ? "conn-dict-note" : "") + (warn ? " cd-warn" : "");
+    if (!text) { n.hidden = true; return; }
+    n.appendChild(make("span", { text: text }));
+    if (settings) {
+      var go = make("button", { type: "button", text: "Open System Settings" });
+      go.addEventListener("click", function (ev) { if (trusted(ev)) post({ type: "openSettings" }); });
+      n.appendChild(go);
+    }
+    n.hidden = false;
     // A timed note that ends while hands-free is on gives the hint back: the hint says how to stop, so it stays for as long as the mic is open.
-    if (seconds) S.noteTimer = setTimeout(function () { els.note.hidden = true; if (S.hands) showHint(); }, seconds * 1000);
+    if (seconds) S.noteTimer = setTimeout(function () { n.hidden = true; if (S.hands) showHint(); }, seconds * 1000);
   }
 
   function showHint() {
@@ -179,18 +303,20 @@
     S.saved = { color: b.style.getPropertyValue("color"), prio: b.style.getPropertyPriority("color"), fill: b.style.getPropertyValue("-webkit-text-fill-color"), caret: b.style.getPropertyValue("caret-color") };
     b.style.setProperty("caret-color", cs.color);
     b.style.setProperty("-webkit-text-fill-color", "transparent");
-    S.mirror = m;
+    S.mirror = m; S.mirrorBox = b;
     placeMirror(b);
-    // A press may last minutes (hands-free): the mirror follows the box when the window is resized or the box is scrolled by hand.
-    S.onResize = function () { var bb = box(); if (bb && S.mirror) placeMirror(bb); };
-    S.onScroll = function () { var bb = box(); if (bb && S.mirror) { S.mirror.scrollTop = bb.scrollTop; S.mirror.scrollLeft = bb.scrollLeft; } };
+    // A press may last minutes (hands-free): the mirror follows the box when the window is resized, the box is scrolled by hand, or the page (or a panel the box sits in) scrolls.
+    S.onResize = function () { var bb = S.mirrorBox; if (bb && S.mirror) placeMirror(bb); };
+    S.onScroll = function () { var bb = S.mirrorBox; if (bb && S.mirror) { S.mirror.scrollTop = bb.scrollTop; S.mirror.scrollLeft = bb.scrollLeft; } };
+    S.onPageScroll = function () { var bb = S.mirrorBox; if (bb && S.mirror && bb.isConnected) placeMirror(bb); };
     window.addEventListener("resize", S.onResize);
+    window.addEventListener("scroll", S.onPageScroll, true);
     b.addEventListener("scroll", S.onScroll);
     // ... and the light or dark scheme changing under a press that is on for minutes: the mirror and the caret take the box's colour again.
     if (typeof matchMedia === "function") {
       S.scheme = matchMedia("(prefers-color-scheme: dark)");
       S.onScheme = function () {
-        var bb = box();
+        var bb = S.mirrorBox;
         if (!bb || !S.mirror) return;
         var c = getComputedStyle(bb).color;
         S.mirror.style.color = c;
@@ -224,8 +350,10 @@
   function stopMirror() {
     if (S.mirror && S.mirror.parentNode) S.mirror.parentNode.removeChild(S.mirror);
     S.mirror = null;
-    var b = box();
+    var b = S.mirrorBox;
+    S.mirrorBox = null;
     if (S.onResize) { window.removeEventListener("resize", S.onResize); S.onResize = null; }
+    if (S.onPageScroll) { window.removeEventListener("scroll", S.onPageScroll, true); S.onPageScroll = null; }
     if (S.onScroll && b) b.removeEventListener("scroll", S.onScroll);
     S.onScroll = null;
     if (S.scheme && S.onScheme && S.scheme.removeEventListener) S.scheme.removeEventListener("change", S.onScheme);
@@ -249,6 +377,15 @@
   function render(settled, live) {
     var b = box();
     if (!b) return;
+    // The page drew the box again under a press (the sheet does after a pick): the words go into its new copy, which holds what the page saved of them, and the mirror moves over it.
+    if (S.mirror && S.mirrorBox !== b) {
+      if (S.blocked) S.blocked.removeEventListener("beforeinput", block, true);
+      b.addEventListener("beforeinput", block, true); S.blocked = b;
+      startMirror(b);
+      // The mic, the note and the cards were in the old copy's card: they come back beside the new one, in the state the press is in (the new note is empty, so a hands-free hint that was on show is drawn again).
+      mountAt(b);
+      if (S.hands && S.handsHint) showHint();
+    }
     var text = settled + live;
     S.lead = S.before && text && !/\s$/.test(S.before) && !/^\s/.test(text) ? " " : "";
     S.tail = S.after && text && !/^\s/.test(S.after) && !/\s$/.test(text) ? " " : "";
@@ -271,11 +408,20 @@
   // ---------------------------------------------------------------- a press
 
   function begin() {
-    var b = box();
-    if (!b || S.phase !== "idle") return false;
-    if (b.readOnly || b.disabled) { note("The message box is busy right now.", true, 4); return false; }
+    if (S.phase !== "idle") return false;
+    // The box this press is for: the one whose mic was pressed, else the registered box that has the focus, else the page's own box.
+    var b = S.pending && S.pending.isConnected && Date.now() - S.pendingAt < 5000 ? S.pending : (focusedBox() || defaultBox());
+    S.pending = null;
+    if (!b) { note("Click in a text box first, then dictate.", true, 4); return false; }
+    if (b.readOnly || b.disabled) {
+      mountAt(b);
+      note(entryOf(b).kind === "message" ? "The message box is busy right now." : "This box cannot take words right now.", true, 4);
+      return false;
+    }
     settle();
     closeCards();
+    S.target = b; S.slot = slotOf(b);
+    mountAt(b);
     S.undo = null; S.cleaned = false; S.landed = null;
     anchor(b);
     S.phase = "preparing";
@@ -286,7 +432,7 @@
     note("");
     startMirror(b);
     paintMirror(b, "", "");
-    b.addEventListener("beforeinput", block, true);
+    b.addEventListener("beforeinput", block, true); S.blocked = b;
     paintChrome();
     return true;
   }
@@ -301,7 +447,7 @@
   function finishPress(cancelled) {
     var b = box();
     clearTimeout(S.watchdog);
-    if (b) b.removeEventListener("beforeinput", block, true);
+    if (S.blocked) { S.blocked.removeEventListener("beforeinput", block, true); S.blocked = null; }
     stopMirror();
     if (cancelled && b) {
       b.value = S.before + S.after;
@@ -311,12 +457,21 @@
     S.phase = "idle";
     setHands(false);
     paintChrome();
+    postReady();
   }
 
   function land(text, press) {
-    var b = box();
+    var b = box(), handed = false;
     finishPress(false);
-    if (!b) return;
+    if (!b) {
+      // The box left the page before its words arrived (and the page did not draw it again): the page's own box takes them, with a note; a page with none says so and keeps nothing.
+      var d = text ? defaultBox() : null;
+      if (!d || d.readOnly || d.disabled) { if (text) note("The box closed before your words arrived, so they were not kept.", true, 8); return; }
+      b = d; handed = true;
+      S.target = d; S.slot = slotOf(d);
+      mountAt(d);
+      anchor(d);
+    }
     if (!text) {
       b.value = S.before + S.after;
       try { b.setSelectionRange(S.before.length, S.before.length); } catch (e) { /* no selection */ }
@@ -328,6 +483,7 @@
     S.landed = { text: b.value, start: S.start, end: S.start + text.length, raw: text };
     S.landedPress = press;
     S.edited = false;
+    if (handed) note("The box closed. Your words went into the message box.", false, 6);
   }
 
   // ---------------------------------------------------------------- the cleanup card and its undo
@@ -351,7 +507,7 @@
 
   function propose(e) {
     // An answer for an older press (the next one has landed since) would sit over the new words.
-    if (e.press !== S.landedPress || !stillThere() || !els.cards) return;
+    if (e.press !== S.landedPress || !stillThere() || !els.cards || !els.cards.isConnected) return;
     var card = make("div", { class: "conn-dict-card", role: "group", "aria-label": "Suggested cleanup" });
     var use = make("button", { type: "button", class: "cd-use", text: "Use it" });
     var keep = make("button", { type: "button", text: "Keep mine" });
@@ -446,6 +602,8 @@
     // The button going down starts a press, or stops hands-free when it is on. How long it stays down tells Conn a tap from a hold: this page's own clock, never when Conn reads the message.
     function down(e) {
       S.held = true; S.downAt = e.timeStamp;
+      // This mic belongs to the box beside it: a press that starts from it goes into that box (a stale choice is dropped after a few seconds).
+      if (S.phase === "idle") { S.pending = els.at; S.pendingAt = Date.now(); }
       post({ type: "start" });
     }
     mic.addEventListener("pointerdown", function (e) {
@@ -478,9 +636,9 @@
     });
   }
 
-  // Hands-free is on for minutes, so the reader's own Enter key and its Send and Add buttons can be reached while it is. They would send what the box holds so far, and this script would
+  // Hands-free is on for minutes, so the page's own Enter key and its Send and Add buttons can be reached while it is. They would send what the box holds so far, and this script would
   // then write its words back into the emptied box. While hands-free is on they stop the dictation and keep its words instead, and nothing is sent (press them again to send).
-  // Registered once, on the window, in the capture phase, so they run before the page's own handlers.
+  // Registered once, on the window, in the capture phase, so they run before the page's own handlers. Which buttons send is the box's kind (`send` in `BOXES`).
   function wireWindow() {
     if (S.windowWired) return;
     S.windowWired = true;
@@ -488,28 +646,36 @@
       if (S.hands && trusted(e) && e.key === "Enter" && !e.isComposing && e.target === box()) { e.preventDefault(); e.stopPropagation(); post({ type: "finish" }); }
     }, true);
     window.addEventListener("click", function (e) {
-      if (S.hands && trusted(e) && e.target && e.target.closest && e.target.closest("#dock-send, #dock-add")) { e.preventDefault(); e.stopPropagation(); post({ type: "finish" }); }
+      var t = S.target && entryOf(S.target);
+      if (S.hands && t && t.send && trusted(e) && e.target && e.target.closest && e.target.closest(t.send)) { e.preventDefault(); e.stopPropagation(); post({ type: "finish" }); }
     }, true);
-  }
-
-  function wireBox(b) {
-    wireWindow();
     // Escape ends a press and throws its words away.
     window.addEventListener("keydown", function (e) {
       if (trusted(e) && e.key === "Escape" && (S.phase === "preparing" || S.phase === "listening")) { e.preventDefault(); e.stopPropagation(); post({ type: "cancel" }); finishPress(true); }
     }, true);
-    // The edit of dictated text settles on Send, on Enter, on leaving the box (with the window still active), and at the next press.
-    ["dock-send", "dock-add"].forEach(function (id) {
-      var n = document.getElementById(id);
-      if (n) n.addEventListener("pointerdown", function (e) { if (trusted(e)) settle(); }, true);
+  }
+
+  function once(node) {
+    if (!S.bound) return true;
+    if (S.bound.has(node)) return false;
+    S.bound.add(node);
+    return true;
+  }
+
+  // What a box needs once: its edit settles on Enter, on leaving the box (with the window still active), on its page's send buttons and at the next press; anything the owner changes
+  // while a suggestion is waiting makes the suggestion stale, and a real edit is what the replacement table may learn from.
+  function bindBox(b, e) {
+    wireWindow();
+    if (e.send) document.querySelectorAll(e.send).forEach(function (n) {
+      if (once(n)) n.addEventListener("pointerdown", function (ev) { if (trusted(ev)) settle(); }, true);
     });
-    b.addEventListener("keydown", function (e) { if (trusted(e) && e.key === "Enter" && !e.isComposing) settle(); }, true);
-    b.addEventListener("focusout", function (e) { if (trusted(e) && document.hasFocus()) settle(); });
-    // Anything the owner changes while a suggestion is waiting makes the suggestion stale; a real edit is what the replacement table may learn from.
-    b.addEventListener("input", function (e) {
+    if (!once(b)) return;
+    b.addEventListener("keydown", function (ev) { if (trusted(ev) && ev.key === "Enter" && !ev.isComposing) settle(); }, true);
+    b.addEventListener("focusout", function (ev) { if (trusted(ev) && document.hasFocus()) settle(); });
+    b.addEventListener("input", function (ev) {
       if (S.internal) return;
       clearUndo();
-      if (trusted(e)) S.edited = true;
+      if (trusted(ev)) S.edited = true;
       if (Object.keys(S.cards).length) closeCards();
     });
     b.addEventListener("focusin", function () { names(false); });
@@ -529,8 +695,7 @@
           mount(); paintChrome();
           break;
         case "state":
-          // A page that has no message box cannot show a press: Conn is told so at once, rather than leaving the microphone open behind a page that says nothing about it.
-          if (!mount()) { if (e.s === "preparing") post({ type: "cancel" }); return; }
+          // A press with no box to go into (the page has none, or none has the focus) is cancelled at once, rather than leaving the microphone open behind a page that says nothing about it.
           if (e.s === "preparing") {
             if (S.phase === "idle" && !begin()) { post({ type: "cancel" }); return; }
             S.phase = "preparing";
@@ -541,7 +706,7 @@
           else if (e.s === "idle") {
             // The end of everything: a press that never landed its words (cancelled, failed) gives the box back as it was.
             if (S.phase !== "idle") finishPress(true);
-            if (e.note) note(e.note, !!e.warn, e.warn ? 8 : 4);
+            if (e.note) note(e.note, !!e.warn, e.settings === true ? 0 : e.warn ? 8 : 4, e.settings === true);
           }
           paintChrome();
           break;
@@ -559,10 +724,21 @@
     }
   };
 
-  // The dock is part of the page's own markup, so it is there once the page has loaded; later arrivals (a page that draws it late) are caught when the box is first used.
+  // The message box is part of the page's own markup, so it is there once the page has loaded; later arrivals (a page that draws it late) are caught when the box is first used. Another
+  // registered box gets its mic when it gets the focus. Conn is told whether a press has anywhere to go (`postReady`), on load and as the focus moves.
   mount();
-  window.addEventListener("DOMContentLoaded", function () { mount(); });
-  window.addEventListener("load", function () { mount(); });
-  document.addEventListener("focusin", function () { if (S.phase === "idle") mount(); }, true);
+  window.addEventListener("DOMContentLoaded", function () { mount(); postReady(); });
+  window.addEventListener("load", function () { mount(); postReady(); });
+  document.addEventListener("focusin", function (ev) {
+    if (S.phase === "idle") {
+      var t = ev.target;
+      if (entryOf(t) && visible(t)) mountAt(t); else mount();
+    }
+    postReady();
+  }, true);
+  document.addEventListener("focusout", function () { setTimeout(postReady, 0); }, true);
+  // A box that appears without the focus (the board opens its message box with a card) is noticed after the click that opened it: two one-shot looks, never a timer while idle.
+  document.addEventListener("click", function () { clearTimeout(S.readyTimer); setTimeout(postReady, 0); S.readyTimer = setTimeout(postReady, 400); }, true);
   post({ type: "hello" });
+  postReady();
 })();

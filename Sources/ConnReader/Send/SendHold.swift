@@ -92,6 +92,8 @@ public extension SendHoldObserver {
     private var families: [(home: String, ids: Set<String>)] = []
     /// The photos waiting to go: part of a conversation's box, so every bar on it shows them and no bar sends its words without them.
     public let photos = PhotoStore()
+    /// The conversations a bar is dictating into (slice D3): every bar on one is locked while the words arrive.
+    let dictation = DictationLocks()
     /// Each batch comment taken into the box by Edit goes back to this place, by conversation (the page keeps it with the draft).
     var editing: [String: Int] = [:]
     /// Messages the reader took that their conversation does not hold yet (the faded copies, ROADMAP N174): every bar on the conversation shows
@@ -141,6 +143,13 @@ public extension SendHoldObserver {
         guard let i = index(number: claim) else { return }
         slots.remove(at: i)
         tell(.changed)
+    }
+
+    // MARK: Dictation
+
+    /// `owner` began a dictation press in the conversation known by `ids`, or ended it (nil): every bar draws again.
+    func setDictating(_ ids: [String]?, by owner: AnyObject) {
+        if dictation.set(ids.map { family(of: $0) }, by: owner) { tell(.changed) }
     }
 
     // MARK: Reading

@@ -119,7 +119,7 @@ private actor StubSleepRunner: SleepDisabledCommandRunning {
             let malformed = try Self.standInPmset("SleepDisabled 2\\n", in: folder)
 
             func state(_ pmset: URL, kernel: Bool?) async -> SleepDisabledState? {
-                let result = await SystemSleepDisabledRunner(pmset: pmset, kernelSleepDisabled: { kernel }).readPowerSettings()
+                let result = await SystemSleepDisabledRunner(pmset: pmset, timeout: testWindow, kernelSleepDisabled: { kernel }).readPowerSettings()
                 guard case .success(let output) = result else { return nil }
                 return SleepDisabledParser.parse(output)
             }
@@ -132,7 +132,7 @@ private actor StubSleepRunner: SleepDisabledCommandRunning {
             // The kernel is asked when pmset lists no field at all, and never when it lists one (even a malformed one).
             func calls(_ pmset: URL) async -> Int {
                 let kernel = KernelCalls()
-                _ = await SystemSleepDisabledRunner(pmset: pmset, kernelSleepDisabled: { kernel.answer(false) }).readPowerSettings()
+                _ = await SystemSleepDisabledRunner(pmset: pmset, timeout: testWindow, kernelSleepDisabled: { kernel.answer(false) }).readPowerSettings()
                 return kernel.calls
             }
             #expect(await calls(without) == 1)
@@ -144,7 +144,7 @@ private actor StubSleepRunner: SleepDisabledCommandRunning {
     @Test func aFailingPmsetStaysFailedEvenWhenTheKernelHasAValue() async throws {
         try await Self.withFolder { folder in
             let broken = try Self.standInPmset("pmset: broken\\n", exitStatus: 1, in: folder)
-            let result = await SystemSleepDisabledRunner(pmset: broken, kernelSleepDisabled: { false }).readPowerSettings()
+            let result = await SystemSleepDisabledRunner(pmset: broken, timeout: testWindow, kernelSleepDisabled: { false }).readPowerSettings()
             #expect(result == .failed("pmset: broken"))
         }
     }
@@ -152,14 +152,14 @@ private actor StubSleepRunner: SleepDisabledCommandRunning {
     @Test @MainActor func aMacWithNoPmsetLineShowsTheKernelStateAndCanToggle() async throws {
         try await Self.withFolder { folder in
             let without = try Self.standInPmset("System-wide power settings:\\n sleep 1\\n", in: folder)
-            let controller = SleepDisabledController(runner: SystemSleepDisabledRunner(pmset: without, kernelSleepDisabled: { false }))
+            let controller = SleepDisabledController(runner: SystemSleepDisabledRunner(pmset: without, timeout: testWindow, kernelSleepDisabled: { false }))
             await controller.refresh()
             #expect(controller.state.label == "Sleep: allowed")
             #expect(controller.state.toggleTarget == true)
             #expect(controller.canToggle)
             #expect(controller.tooltip.contains("read from the kernel"))
 
-            let unreadable = SleepDisabledController(runner: SystemSleepDisabledRunner(pmset: without, kernelSleepDisabled: { nil }))
+            let unreadable = SleepDisabledController(runner: SystemSleepDisabledRunner(pmset: without, timeout: testWindow, kernelSleepDisabled: { nil }))
             await unreadable.refresh()
             #expect(unreadable.state.label == "Sleep: unknown")
             #expect(!unreadable.canToggle)

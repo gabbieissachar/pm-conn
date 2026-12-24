@@ -34,6 +34,7 @@ enum NativeReaderChecks {
         Entry(name: "native-reader-permissions") { model, report, wait in await NativeReaderPermissionsCheck.run(model: model, report: report, wait: wait) },  // Q11
         Entry(name: "native-reader-q6") { model, report, wait in await NativeReaderWakeCheck.run(model: model, report: report, wait: wait) },  // Q6
         Entry(name: "native-reader-search") { model, report, wait in await NativeReaderSearchCheck.run(model: model, report: report, wait: wait) },  // Q5 part B
+        Entry(name: "native-reader-dictation") { model, report, wait in await NativeReaderDictationCheck.run(model: model, report: report, wait: wait) },  // D3
         Entry(name: "native-reader-machines") { model, report, wait in await NativeReaderMachinesCheck.run(model: model, report: report, wait: wait) },  // multi-machine X1
     ]
 

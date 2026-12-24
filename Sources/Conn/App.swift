@@ -70,6 +70,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let q = cfg.quitAfter { DispatchQueue.main.asyncAfter(deadline: .now() + q) { model.shutdown(); NSApplication.shared.terminate(nil) } }
         // Push to talk (hold) and hands-free (tap) by a chord (README "Dictation in the reader's message box"). A background launch gets no key events, so it does not watch for them.
         if !cfg.runsInBackground { model.dictation.startKeyMonitor() }
+        // The system-wide key to the newest ask, when the person chose one (off by default; a scripted launch never registers it).
+        model.applyNewestAskKey()
+        // macOS's privacy log, when the person turned the mark on (a scripted launch runs only a stand-in).
+        model.startPrivacyWatch()
         model.updateStats()
     }
 
@@ -247,6 +251,14 @@ struct ConnCommands: Commands {
             Button("Next Agent") { app.cycle(1) }.keyboardShortcut("]")
             Button("Previous Agent") { app.cycle(-1) }.keyboardShortcut("[")
             Button("Next Agent Waiting on You") { app.jumpToWaiting() }.keyboardShortcut("j")
+            // A key that works from any app and brings Conn to the newest ask. No shortcut of its own here: it is the key the person records.
+            // Reads macOS's own privacy log (read-only) and marks the row of an agent that waits on a macOS prompt it cannot see.
+            Toggle("Mark Agents Waiting on a macOS Prompt", isOn: Binding(get: { app.macOSPromptWatchOn }, set: { app.setMacOSPromptWatch($0) }))
+            Menu("Key That Brings Conn to the Newest Ask") {
+                Text(app.newestAskKeyLine)
+                Button("Record Key\u{2026}") { NewestAskKeyRecorder.run(model: app) }
+                Button("Turn Off") { app.setNewestAskKey(nil) }.disabled(app.newestAskKey == nil)
+            }
             if app.agentViewEnabled {
                 Button(app.primaryHistory == nil ? "Scroll Back (Show History)" : "Back to Live Pane") { app.toggleHistory(.primary) }
                     .keyboardShortcut("y")
@@ -275,9 +287,13 @@ struct ConnCommands: Commands {
                 // No menu shortcut: a menu fires once on the key going down, and dictation is a held or tapped key (the chord is handled by a key monitor, README "Keyboard ownership").
                 Text(dictation.handsFree ? "Mode: hands-free, listening until you stop it"
                      : dictation.pressing ? "Mode: push to talk, in use"
-                     : "Mode: ready (tap \(PushToTalk.chordLabel) or the mic to keep listening, hold to talk)")
+                     : "Mode: ready (tap \(dictation.key.label) or the mic to keep listening, hold to talk)")
                 Button(dictation.handsFree ? "Stop Hands-Free Dictation" : "Start Hands-Free Dictation") { dictation.toggleHandsFree() }
                     .disabled(dictation.pressing && !dictation.handsFree)
+                // The keyboard key that starts a press: one at a time. The right Command key alone is believed only after a quarter second with nothing else (README "Dictation in the reader's text boxes").
+                Picker("Key to Start Dictation", selection: $dictation.key) {
+                    ForEach(DictationKey.allCases, id: \.self) { Text($0.menuName).tag($0) }
+                }
                 Divider()
                 Toggle(dictationLabel("Clean Up on This Mac (Apple Intelligence)", dictation.appleAvailability), isOn: $dictation.cleanupApple)
                     .disabled(!dictation.appleAvailability.isAvailable && !dictation.cleanupApple)

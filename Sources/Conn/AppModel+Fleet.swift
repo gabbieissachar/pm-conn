@@ -52,12 +52,7 @@ extension AppModel {
     }
 
     /// The links file's bytes. A person's own launch reads `CONN_LINKS_FILE`, else `~/.config/fleet/links.json`; a scripted launch reads only `CONN_LINKS_FILE`, never the real file.
-    static func linksFileData(config: AppConfig) -> Data? {
-        let env = ProcessInfo.processInfo.environment
-        if let path = env["CONN_LINKS_FILE"], !path.isEmpty { return try? Data(contentsOf: URL(fileURLWithPath: path)) }
-        if config.isScriptedLaunch || config.runsInBackground || config.fixture { return nil }
-        return try? Data(contentsOf: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/fleet/links.json"))
-    }
+    static func linksFileData(config: AppConfig) -> Data? { config.fleetFile("links.json", variable: "CONN_LINKS_FILE") }
 
     // MARK: making and starting the machines
 
@@ -124,11 +119,18 @@ extension AppModel {
         openAsks.setPeer(url: url, sessions: peerAskSessions)
     }
 
-    /// Whether the agent runs on a machine other than the first one. Choosing such an agent opens no conversation yet, though the reader's merged list can name one (ROADMAP N242).
+    /// Whether the agent runs on a machine other than the first one, whose conversations are this Mac's reader's only through a link (`farSessions`).
     func isOnAnotherMachine(_ agent: Agent) -> Bool { agent.machine != primaryMachineID }
 
     /// The machine the notice over the Reader column names: the selected agent's, when it is not the first one.
-    var noTranscriptMachine: String? { selectedAgent.flatMap { isOnAnotherMachine($0) ? $0.machine.rawValue : nil } }
+    var noTranscriptMachine: String? { selectedAgent.flatMap { isOnAnotherMachine($0) ? machineLabel($0.machine) : nil } }
+
+    /// The machine chip of a Watch column: its agent's, or, when Conn does not see the agent (its machine is down, or has not answered yet), the machine the reader lists the conversation for.
+    func columnMachineChip(for session: String, agent: Agent?) -> String? {
+        if let agent { return machineSuffix(for: agent) }
+        guard machines.count > 1, let far = farSessions.conversation(session) else { return nil }
+        return machineLabel(far.machine)
+    }
 
     /// Start the machines other than the first (their stores, tunnels and permission watches).
     func startFleet() {

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture answer sheet</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light dark; font: 14px/1.4 -apple-system, system-ui, sans-serif; }
+  body { margin: 0; padding: 16px; }
+  .card { border: 1px solid color-mix(in srgb, CanvasText 25%, transparent); border-radius: 8px; padding: 12px; max-width: 480px; }
+  code { font-family: ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<!-- The invented answer sheet of Conn's fixture (never a real conversation): it only says which conversation's sheet was asked for, so a check can see the Reader column was sent here. -->
+<div class="card"><b>Answer sheet</b> for the conversation <code id="s"></code></div>
+<script>
+  // Conn loads the page, then puts the conversation in the address: the page follows the address, as the reader's own pages do.
+  function show() { document.getElementById("s").textContent = new URLSearchParams(location.hash.slice(1)).get("s") || "(none)"; }
+  window.addEventListener("hashchange", show);
+  show();
+</script>
+</body>
+</html>

@@ -18,6 +18,16 @@ enum NewMarkdownCheck {
 
     private static func same(_ a: URL?, _ b: URL) -> Bool { a?.resolvingSymlinksInPath().path == b.resolvingSymlinksInPath().path }
 
+    /// Reads the whole menu bar, so `agent-menus` runs it again on the menus of a launch with the Agent view on.
+    static func keyClash(report: (String, Bool, String) -> Void) {
+        var clashes: [String] = []
+        func scan(_ m: NSMenu) { for i in m.items where !i.isSeparatorItem {
+            if i.keyEquivalent == "n", i.keyEquivalentModifierMask.intersection([.command, .option, .shift, .control]) == [.command, .option], i.title != "New Markdown File…" { clashes.append(i.title) }
+            if let sub = i.submenu { scan(sub) } } }
+        if let main = NSApp.mainMenu { scan(main) }
+        report("no other menu item uses Opt+Cmd+N", clashes.isEmpty, "clashes=\(clashes)")
+    }
+
     static func run(model: AppModel, report: (String, Bool, String) -> Void, wait: (Double) async -> Void) async {
         let ed = model.editor
         guard let win = Capture.mainWindow() else { report("the new markdown file checks need a window", false, "no window"); return }
@@ -57,12 +67,7 @@ enum NewMarkdownCheck {
         report("File has New Markdown File… on Opt+Cmd+N, right after New Document (Cmd+N)",
                item?.keyEquivalent == "n" && mods == [.command, .option] && titles.firstIndex(of: "New Document").map { $0 + 1 } == titles.firstIndex(of: "New Markdown File…"),
                "key=\(item?.keyEquivalent ?? "-") mods=\(mods?.rawValue ?? 0) titles=\(titles.prefix(4))")
-        var clashes: [String] = []
-        func scan(_ m: NSMenu) { for i in m.items where !i.isSeparatorItem {
-            if i.keyEquivalent == "n", i.keyEquivalentModifierMask.intersection([.command, .option, .shift, .control]) == [.command, .option], i.title != "New Markdown File…" { clashes.append(i.title) }
-            if let sub = i.submenu { scan(sub) } } }
-        if let main = NSApp.mainMenu { scan(main) }
-        report("no other menu item uses Opt+Cmd+N", clashes.isEmpty, "clashes=\(clashes)")
+        keyClash(report: report)
 
         // MARK: the panel
         func readPanel(_ p: NSSavePanel) -> String { "dir=\(p.directoryURL?.path ?? "nil") name=\(p.nameFieldStringValue) types=\(p.allowedContentTypes.map(\.identifier)) prompt=\(p.prompt ?? "-")" }

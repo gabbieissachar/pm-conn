@@ -5,6 +5,16 @@ import ConnCore
 
 @MainActor
 enum SidebarCheck {
+    /// Reads the whole menu bar, so `agent-menus` runs it again on the menus of a launch with the Agent view on.
+    static func keyClash(report: (String, Bool, String) -> Void) {
+        var clashes: [String] = []
+        func scan(_ m: NSMenu) { for i in m.items where !i.isSeparatorItem {
+            if i.keyEquivalent == "s", i.keyEquivalentModifierMask.intersection([.command, .control, .option, .shift]) == [.command, .control], i.title != "Hide Sidebar", i.title != "Show Sidebar" { clashes.append(i.title) }
+            if let sub = i.submenu { scan(sub) } } }
+        if let main = NSApp.mainMenu { scan(main) }
+        report("no other menu item uses Ctrl+Cmd+S", clashes.isEmpty, "clashes=\(clashes)")
+    }
+
     static func run(model: AppModel, report: (String, Bool, String) -> Void, wait: (Double) async -> Void) async {
         let saved = (sidebar: model.sidebarVisible, watch: model.watchOn, mode: model.mode, web: model.showWeb)
         defer { model.sidebarVisible = saved.sidebar; model.watchOn = saved.watch; model.mode = saved.mode; model.showWeb = saved.web }
@@ -22,12 +32,7 @@ enum SidebarCheck {
         report("Layout has a sidebar item on Ctrl+Cmd+S (the system's own sidebar key; Cmd+B is the Explorer's)",
                item != nil && item?.keyEquivalent == "s" && mods.contains(.command) && mods.contains(.control) && !mods.contains(.shift) && !mods.contains(.option),
                "title=\(item?.title ?? "-") key=\(item?.keyEquivalent ?? "-") mods=\(mods.rawValue)")
-        var clashes: [String] = []
-        func scan(_ m: NSMenu) { for i in m.items where !i.isSeparatorItem {
-            if i.keyEquivalent == "s", i.keyEquivalentModifierMask.intersection([.command, .control, .option, .shift]) == [.command, .control], i.title != "Hide Sidebar", i.title != "Show Sidebar" { clashes.append(i.title) }
-            if let sub = i.submenu { scan(sub) } } }
-        if let main = NSApp.mainMenu { scan(main) }
-        report("no other menu item uses Ctrl+Cmd+S", clashes.isEmpty, "clashes=\(clashes)")
+        keyClash(report: report)
 
         // The key hides it, the same key shows it again, and the choice is written to the preferences.
         func press() async -> Bool {

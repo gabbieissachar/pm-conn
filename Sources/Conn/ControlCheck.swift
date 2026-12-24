@@ -145,7 +145,9 @@ enum ControlCheck {
         await until(30) { if case .resolved? = model.controls.latest(for: l.id, now: Date())?.status { return true } else { return false } }
         var late = false
         if case .resolved(let o)? = model.controls.latest(for: l.id, now: Date())?.status { late = o.from == .working && o.to == .idle && o.at > (model.controls.latest(for: l.id, now: Date())?.deadline ?? .distantFuture) }
-        report("an agent that stops after the deadline turns the unresolved receipt into a resolved one, marked late", wasUnresolved && late, "wasUnresolved=\(wasUnresolved) late=\(late)")
+        // The detail names the receipt as it ended: a full run on a heavily loaded Mac failed this step once with only "late=false", and nothing said whether the state, the direction or the time was wrong.
+        let lateRecord = model.controls.latest(for: l.id, now: Date())
+        report("an agent that stops after the deadline turns the unresolved receipt into a resolved one, marked late", wasUnresolved && late, "wasUnresolved=\(wasUnresolved) late=\(late) status=\(String(describing: lateRecord?.status)) deadline=\(String(describing: lateRecord?.deadline))")
 
         // 5. The harness decides the key.
         let g = agent(ids.grok)!

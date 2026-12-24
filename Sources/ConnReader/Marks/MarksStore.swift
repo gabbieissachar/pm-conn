@@ -20,9 +20,14 @@ public enum MarkKind: String, Sendable, CaseIterable {
     public var route: String {
         switch self { case .pin: return "pins"; case .hide: return "hidden"; case .queue: return "reply-queue" }
     }
+
+    /// Where a mark of a conversation on `machine` is kept: pins and hidden parts on that machine, as stars are, and the read-later queue on this
+    /// Mac, as the page keeps it (nil: this Mac).
+    public func keptOn(_ machine: String?) -> String? { self == .queue ? nil : machine }
 }
 
-/// A pin or a hidden part: the turn's key, the conversation it is in, when the part was written, when it was marked, and a pin's short label.
+/// A pin or a hidden part: the turn's key, the conversation it is in, when the part was written, when it was marked, a pin's short label, and the
+/// machine that keeps it (nil: this Mac).
 public struct Mark: Equatable, Sendable {
     public let key: String
     public let conv: String
@@ -31,9 +36,10 @@ public struct Mark: Equatable, Sendable {
     /// When it was pinned or hidden (seconds).
     public let stamp: Double
     public let description: String?
+    public let machine: String?
 
-    public init(key: String, conv: String, at: Double, stamp: Double = 0, description: String? = nil) {
-        self.key = key; self.conv = conv; self.at = at; self.stamp = stamp; self.description = description
+    public init(key: String, conv: String, at: Double, stamp: Double = 0, description: String? = nil, machine: String? = nil) {
+        self.key = key; self.conv = conv; self.at = at; self.stamp = stamp; self.description = description; self.machine = machine
     }
 
     /// The turn's id and the part: nil when the key is not `<id>:in` or `<id>:reply`.
@@ -122,7 +128,10 @@ public struct MarksStore: Equatable, Sendable {
               let at = number(o["at"]), let stamp = number(o[stampField]) else { return nil }
         var description: String?
         if let d = o["description"] { guard let s = d as? String, units(s) <= maxDescription, !s.contains("\n"), !s.contains("\r") else { return nil }; description = s }
-        return Mark(key: key, conv: conv, at: at, stamp: stamp, description: description)
+        // An item that names a machine which is no machine id is left out: read as none, it would be taken for this Mac's own.
+        var machine: String?
+        if let m = o["machine"] { guard let s = m as? String, ObjectPath.validMachine(s) else { return nil }; machine = s }
+        return Mark(key: key, conv: conv, at: at, stamp: stamp, description: description, machine: machine)
     }
 
     static func queueItem(_ raw: Any) -> QueueItem? {
@@ -267,11 +276,24 @@ public struct MarksStore: Equatable, Sendable {
 
     // MARK: The bodies of the changes
 
-    public static func pinBody(key: String, conv: String, at: Double) -> [String: Any] { ["op": "pin", "key": key, "conv": conv, "at": at] }
-    public static func describeBody(key: String, description: String) -> [String: Any] { ["op": "describe", "key": key, "description": normalizedDescription(description)] }
-    public static func unpinBody(key: String) -> [String: Any] { ["op": "unpin", "key": key] }
-    public static func hideBody(key: String, conv: String, at: Double) -> [String: Any] { ["op": "hide", "key": key, "conv": conv, "at": at] }
-    public static func unhideBody(key: String) -> [String: Any] { ["op": "unhide", "key": key] }
+    // A change of a far conversation's pins or hidden parts names its `machine`, and the reader forwards it there. The queue's changes never do.
+
+    private static func on(_ machine: String?, _ body: [String: Any]) -> [String: Any] {
+        guard let machine else { return body }
+        return body.merging(["machine": machine]) { _, new in new }
+    }
+
+    public static func pinBody(key: String, conv: String, at: Double, machine: String? = nil) -> [String: Any] {
+        on(machine, ["op": "pin", "key": key, "conv": conv, "at": at])
+    }
+    public static func describeBody(key: String, description: String, machine: String? = nil) -> [String: Any] {
+        on(machine, ["op": "describe", "key": key, "description": normalizedDescription(description)])
+    }
+    public static func unpinBody(key: String, machine: String? = nil) -> [String: Any] { on(machine, ["op": "unpin", "key": key]) }
+    public static func hideBody(key: String, conv: String, at: Double, machine: String? = nil) -> [String: Any] {
+        on(machine, ["op": "hide", "key": key, "conv": conv, "at": at])
+    }
+    public static func unhideBody(key: String, machine: String? = nil) -> [String: Any] { on(machine, ["op": "unhide", "key": key]) }
     public static func queueAddBody(conv: String, ids: [String], key: String, at: Double) -> [String: Any] { ["op": "add", "conv": conv, "ids": ids, "key": key, "at": at] }
     public static func queueRemoveBody(conv: String, ids: [String], key: String) -> [String: Any] { ["op": "remove", "conv": conv, "ids": ids, "key": key] }
     public static func queueClearBody(conv: String, ids: [String]) -> [String: Any] { ["op": "clear", "conv": conv, "ids": ids] }

@@ -91,7 +91,8 @@ enum SessionChooserCheck {
         // 1. The list the app reads from the stand-in `herdr session list --json`.
         model.refreshSessionList()
         _ = await until { model.sessionListing != nil && !model.sessionListLoading }
-        let listed = model.sessionRows
+        // A launch with stand-in machines leaves its `fake-m2`, ... folders in this copy's fixture folder, where they list as stopped sessions: not this check's.
+        let listed = model.sessionRows.filter { !$0.name.hasPrefix("fake-m") }
         report("session chooser: the list is Herdr's own: the running sessions first (fake, fake-b), the stopped one (idle) last, and no unnamed default",
                listed.map(\.name) == ["fake", "fake-b", "idle"] && listed.map(\.running) == [true, true, false], "rows=\(listed.map { "\($0.name):\($0.stateLabel)" }) failure=\(model.sessionListFailure ?? "-")")
         report("session chooser: only a running session can be picked", listed.map(\.selectable) == [true, true, false], "selectable=\(listed.map(\.selectable))")

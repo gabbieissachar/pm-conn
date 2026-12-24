@@ -197,7 +197,7 @@ public struct WritesKit {
     public let copyOnSelect = CopyOnSelect()
 
     /// D1: the message bar's state (`Send/MessageBarModel.swift`); nil where a reader has no bar, and the bar is not drawn (a Watch column's bar is drawn by the column, outside its cover, slice E2).
-    @Published public var bar: MessageBarModel? { didSet { if let bar { wirePermissions(bar) }; bar?.machines = machines; bar?.setConversation(entry); watchBar(); watchBarSender() } }
+    @Published public var bar: MessageBarModel? { didSet { if let bar { wirePermissions(bar); wireDictation(bar) }; bar?.machines = machines; bar?.setConversation(entry); watchBar(); watchBarSender() } }
     /// The bar's changes, which move the faded copies at the end of the text (ROADMAP N174, `ReaderModel+Pending.swift`).
     var barWatch: AnyCancellable?
     /// The conversation whose turns are in the text now: a faded copy is laid under its own conversation and no other.

@@ -37,7 +37,7 @@ struct AppConfig {
     var mode: CenterMode?
     /// `--agent-view` / `--no-agent-view`: the Agent-view flag for this launch (nil: CONN_AGENT_VIEW, then the saved preference).
     var agentViewRequested: Bool?
-    /// `--reader-live-page` / `--no-reader-live-page`: the Reader view on the reader's live page instead of the embedded one, for this launch (nil: CONN_READER_LIVE_PAGE, then the saved preference).
+    /// `--reader-live-page` / `--no-reader-live-page`: the Reader view on the reader's live page instead of the embedded one, for this launch (nil: CONN_READER_LIVE_PAGE, then the saved preference, then whether the reader has links).
     var readerLivePageRequested: Bool?
     var nativeReaderRequested: Bool?
     /// `--native-reader-writes` / `--no-native-reader-writes`: the native reader may write through the reader's own routes, for this launch (nil: CONN_NATIVE_READER_WRITES, then the saved preference, then off).
@@ -190,11 +190,34 @@ struct AppConfig {
         return ViewPolicy.agentViewFlag(launch: agentViewRequested, environment: ProcessInfo.processInfo.environment["CONN_AGENT_VIEW"], saved: saved)
     }
 
-    /// Whether the Reader view loads the reader's live page (README "The Reader view on the live page"). Off by default; read once at launch. A test launch reads the preference from
-    /// its own test domain, as the Agent-view flag does.
+    /// Where this launch can be told about the live page: the launch flag, the variable and the saved preference. A test launch reads the preference from its
+    /// own test domain, as the Agent-view flag does.
+    private var readerLivePageTold: (launch: Bool?, environment: String?, saved: Bool?) {
+        let defaults = runsInBackground ? UserDefaults(suiteName: AppConfig.testDefaultsSuite) ?? .standard : .standard
+        // A saved value wins however it was written: a `-bool NO`, or the text "NO" that `defaults write` stores without `-bool`.
+        let saved = defaults.object(forKey: ReaderPage.defaultsKey) == nil ? nil : defaults.bool(forKey: ReaderPage.defaultsKey)
+        return (readerLivePageRequested, ProcessInfo.processInfo.environment["CONN_READER_LIVE_PAGE"], saved)
+    }
+
+    /// What this launch was told about the live page (`ReaderPage.setting`); nil when none of the three says.
+    var readerLivePageSetting: Bool? {
+        let told = readerLivePageTold
+        return ReaderPage.setting(launch: told.launch, environment: told.environment, saved: told.saved)
+    }
+
+    /// Whether the Reader view loads the reader's live page (README "The Reader view on the live page"). With nothing told it follows the reader's links: on when
+    /// the reader has one, so the linked machine's sessions show. Read once at launch.
     var readerLivePage: Bool {
-        let saved = (runsInBackground ? UserDefaults(suiteName: AppConfig.testDefaultsSuite) ?? .standard : .standard).object(forKey: ReaderPage.defaultsKey) as? Bool
-        return ReaderPage.flag(launch: readerLivePageRequested, environment: ProcessInfo.processInfo.environment["CONN_READER_LIVE_PAGE"], saved: saved)
+        let told = readerLivePageTold
+        let linked = ReaderPage.hasLinks(machineFile: fleetFile("machine.json", variable: "CONN_MACHINE_FILE"), linksFile: fleetFile("links.json", variable: "CONN_LINKS_FILE"))
+        return ReaderPage.flag(launch: told.launch, environment: told.environment, saved: told.saved, linked: linked)
+    }
+
+    /// The bytes of a file in `~/.config/fleet/`, or of the file `variable` names. A scripted launch reads only a named file, never the owner's.
+    func fleetFile(_ name: String, variable: String) -> Data? {
+        if let path = ProcessInfo.processInfo.environment[variable], !path.isEmpty { return try? Data(contentsOf: URL(fileURLWithPath: path)) }
+        if isScriptedLaunch || runsInBackground || fixture { return nil }
+        return try? Data(contentsOf: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/fleet/" + name))
     }
 
     /// Whether the Reader column shows the native reader in place of the reader's web page (README "The native reader"). Off by default; read once

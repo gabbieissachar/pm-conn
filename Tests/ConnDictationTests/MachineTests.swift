@@ -413,6 +413,228 @@ import ConnCore
     }
 }
 
+@Suite("The right Command key alone: the gate and the machine") struct LoneKeyTests {
+    private let wait = LoneKeyGate.waitSeconds
+    private let tap = PushToTalk.tapSeconds
+    private func out(_ command: PushToTalkCommand, _ consume: Bool = false) -> PushToTalkOutcome { PushToTalkOutcome(command, consume: consume) }
+
+    /// A machine with the right Command key chosen, driven by a gate the way the controller drives it: every input with its own time, a tick when the wait is over.
+    private struct Rig {
+        var gate = LoneKeyGate()
+        var machine: PushToTalk = { var m = PushToTalk(); m.key = .rightCommand; return m }()
+        var commands: [PushToTalkCommand] = []
+        mutating func apply(_ events: [LoneKeyEvent]) {
+            for e in events {
+                switch e {
+                case .down(let at): commands.append(machine.handle(.loneKeyDown(at: at)).command)
+                case .up(let at): commands.append(machine.handle(.loneKeyUp(at: at)).command)
+                case .interrupted: commands.append(machine.handle(.loneKeyInterrupted).command)
+                }
+            }
+        }
+        mutating func down(_ t: Double) { apply(gate.keyDown(at: t)) }
+        mutating func up(_ t: Double) { apply(gate.keyUp(at: t)) }
+        mutating func other(_ t: Double) { apply(gate.otherInput(at: t)) }
+        mutating func tick(_ t: Double) { apply(gate.tick(at: t)) }
+    }
+
+    // MARK: the gate
+
+    @Test func theWaitIsShorterThanTheTapEdge() {
+        #expect(LoneKeyGate.waitSeconds == 0.25)
+        #expect(LoneKeyGate.waitSeconds < PushToTalk.tapSeconds, "a hold is never a tap because of the wait")
+    }
+
+    @Test func aKeyAloneForTheWholeWaitIsBelievedAtItsRealDownTime() {
+        var g = LoneKeyGate()
+        #expect(g.keyDown(at: 10) == [])
+        #expect(g.deadline == 10 + wait && g.isWaiting)
+        #expect(g.tick(at: 10 + wait - 0.001) == [], "not yet")
+        #expect(g.tick(at: 10 + wait) == [.down(at: 10)])
+        #expect(g.deadline == nil && !g.isWaiting)
+        #expect(g.tick(at: 11) == [], "believed once")
+        #expect(g.keyUp(at: 12) == [.up(at: 12)])
+    }
+
+    @Test func aKeyThatGoesUpInsideTheWaitWithNothingElseIsATapReportedWhole() {
+        for held in [0.0, 0.05, wait - 0.001, wait, wait + 0.001] {
+            var g = LoneKeyGate()
+            _ = g.keyDown(at: 5)
+            #expect(g.keyUp(at: 5 + held) == [.down(at: 5), .up(at: 5 + held)], "held \(held)")
+            #expect(!g.isWaiting)
+        }
+    }
+
+    @Test func anyOtherInputInsideTheWaitMakesTheKeyAShortcutAndTheGateSaysNothing() {
+        for hold in [0.05, wait - 0.001] {
+            var g = LoneKeyGate()
+            _ = g.keyDown(at: 0)
+            #expect(g.otherInput(at: hold) == [])       // Cmd+C, Cmd+L, a Cmd-click, Cmd+Shift
+            #expect(g.tick(at: 5) == [], "the wait ending later changes nothing")
+            #expect(g.keyUp(at: 6) == [])
+            // and the next press is judged on its own
+            #expect(g.keyDown(at: 7) == [])
+            #expect(g.tick(at: 7 + wait) == [.down(at: 7)])
+        }
+    }
+
+    @Test func anotherInputAfterTheKeyWasBelievedTakesThePressBack() {
+        var g = LoneKeyGate()
+        _ = g.keyDown(at: 0)
+        _ = g.tick(at: wait)
+        #expect(g.otherInput(at: 0.4) == [.interrupted])
+        #expect(g.otherInput(at: 0.5) == [], "once")
+        #expect(g.keyUp(at: 1) == [], "the key's release is part of the shortcut")
+    }
+
+    @Test func inputWithNoKeyDownIsNothing() {
+        var g = LoneKeyGate()
+        #expect(g.otherInput(at: 1) == [] && g.keyUp(at: 2) == [] && g.tick(at: 3) == [])
+        _ = g.keyDown(at: 4)
+        #expect(g.keyDown(at: 4.1) == [], "a second down while one is being judged is ignored")
+        g.reset()
+        #expect(!g.isWaiting)
+    }
+
+    // MARK: the machine with the key
+
+    @Test func aTapOfTheKeyKeepsListeningAndTheNextTapStopsIt() {
+        var r = Rig()
+        r.down(0); r.up(0.1)
+        #expect(r.commands == [.begin, .handsFreeOn])
+        #expect(r.machine.mode == .handsFree)
+        r.commands = []
+        r.down(5); r.up(5.08)
+        #expect(r.commands == [.end, .none], "the tap that stops acts on the way down; its release does nothing")
+        #expect(r.machine.mode == .idle && r.machine.stage == .finishing)
+    }
+
+    @Test func aHoldIsPushToTalkWithTheKeysOwnLength() {
+        var r = Rig()
+        r.down(0)
+        r.tick(wait)
+        #expect(r.commands == [.begin])
+        #expect(r.machine.mode == .held(.loneKey) && r.machine.stage == .preparing)
+        r.up(1.5)
+        #expect(r.commands == [.begin, .end])
+        #expect(r.machine.mode == .idle && r.machine.stage == .finishing)
+    }
+
+    @Test func theEdgeOfATapIsTheMachinesAndTheWaitMovesNothing() {
+        // Up at 249 ms and at 251 ms with no tick in between: both are taps (under 300 ms), as the chord's are.
+        for held in [0.249, 0.251, tap - 0.001] {
+            var r = Rig()
+            r.down(0); r.up(held)
+            #expect(r.commands == [.begin, .handsFreeOn], "held \(held)")
+        }
+        // With the tick at 250 ms before an up at 251 ms the answer is the same: the machine times the key from its real down.
+        var r = Rig()
+        r.down(0); r.tick(wait); r.up(0.251)
+        #expect(r.commands == [.begin, .handsFreeOn])
+        // At 300 ms it is a hold.
+        var h = Rig()
+        h.down(0); h.tick(wait); h.up(tap)
+        #expect(h.commands == [.begin, .end])
+    }
+
+    @Test func aShortcutWithTheKeyNeverStartsAPress() {
+        var r = Rig()
+        r.down(0); r.other(0.05); r.tick(0.3); r.up(0.4)            // Cmd+C
+        #expect(r.commands.isEmpty && r.machine.mode == .idle && r.machine.stage == .none)
+        r.down(1); r.other(1.2); r.up(1.3)                           // Cmd+L, a Cmd-click
+        #expect(r.commands.isEmpty && r.machine.mode == .idle)
+    }
+
+    @Test func aPressThatEndedWhileTheKeyWasStillDownDoesNotSwallowTheNextTap() {
+        // The page cancels the press right after it began (a read-only box) while the key is down; then another key comes. The gate calls the key a shortcut and never reports its release.
+        var r = Rig()
+        r.down(0); r.tick(wait)
+        #expect(r.commands == [.begin])
+        _ = r.machine.handle(.ended)
+        r.other(0.4); r.up(0.6)
+        r.commands = []
+        r.down(5); r.up(5.08)
+        #expect(r.commands == [.begin, .handsFreeOn], "the next tap starts a press")
+        // The same after the tap that stops hands-free: it acts on the way down, and a key typed under it leaves no release to clear it.
+        var h = Rig()
+        h.down(0); h.up(0.1)
+        h.down(5); h.tick(5 + wait)
+        _ = h.machine.handle(.ended)                         // the words were finished
+        h.other(5.4); h.up(5.6)
+        h.commands = []
+        h.down(9); h.up(9.08)
+        #expect(h.commands == [.begin, .handsFreeOn], "the next tap starts a press")
+    }
+
+    @Test func anotherKeyAfterTheHoldBeganCancelsItAndPassesTheKeyOn() {
+        var r = Rig()
+        r.down(0); r.tick(wait)
+        r.other(0.4)
+        #expect(r.commands == [.begin, .cancel])
+        #expect(r.machine.mode == .idle && r.machine.stage == .none)
+        r.up(0.6)
+        #expect(r.commands == [.begin, .cancel], "the key's release is the shortcut's")
+        // The keys of a shortcut are never taken.
+        var m = PushToTalk(); m.key = .rightCommand
+        _ = m.handle(.loneKeyDown(at: 0))
+        #expect(m.handle(.loneKeyInterrupted) == out(.cancel, false))
+    }
+
+    @Test func handsFreeIsNotCancelledByOtherKeysAndEscapeStillCancelsIt() {
+        var r = Rig()
+        r.down(0); r.up(0.1)
+        r.commands = []
+        // Typing elsewhere while it listens changes nothing (the gate is idle, and the machine ignores a stray interruption).
+        r.other(2)
+        #expect(r.commands.isEmpty && r.machine.mode == .handsFree)
+        #expect(r.machine.handle(.loneKeyInterrupted) == out(.none, false))
+        #expect(r.machine.handle(.keyDown(key: "escape", modifiers: [], isRepeat: false, at: 3)) == out(.cancel, true))
+        #expect(r.machine.mode == .idle && r.machine.stage == .none)
+    }
+
+    @Test func theChordIsOffWhileTheKeyIsChosenAndTheKeyIsOffWhileTheChordIs() {
+        var r = Rig()
+        let chordDown = PushToTalkInput.keyDown(key: "space", modifiers: [.command, .shift], isRepeat: false, at: 0)
+        #expect(r.machine.handle(chordDown) == out(.none, false), "the chord passes through to the system")
+        #expect(r.machine.mode == .idle && !r.machine.isDown)
+        #expect(r.machine.handle(.keyUp(key: "space", modifiers: [.command, .shift], at: 1)) == out(.none, false))
+        // And the other way round.
+        var chord = PushToTalk()
+        #expect(chord.key == .chord)
+        #expect(chord.handle(.loneKeyDown(at: 0)) == out(.none, false))
+        #expect(chord.handle(.loneKeyUp(at: 0.1)) == out(.none, false))
+        #expect(chord.handle(.loneKeyInterrupted) == out(.none, false))
+        #expect(chord.mode == .idle)
+        #expect(chord.handle(chordDown) == out(.begin, true), "the chord works as before")
+    }
+
+    @Test func aReleaseWithNoKnownDownIsIgnoredAndTheAppGoingAwayClearsTheKey() {
+        var m = PushToTalk(); m.key = .rightCommand
+        #expect(m.handle(.loneKeyUp(at: 1)) == out(.none, false))
+        _ = m.handle(.loneKeyDown(at: 2))
+        #expect(m.handle(.appInactive) == out(.cancel, false))
+        #expect(m.handle(.loneKeyUp(at: 3)) == out(.none, false), "no stale key-up ends a later press")
+        #expect(m.mode == .idle && m.stage == .none)
+    }
+
+    @Test func wordsBeingFinishedKeepTheMicrophoneAndTheKeyIsNotOursUntilItIsOver() {
+        var m = PushToTalk(); m.key = .rightCommand
+        _ = m.handle(.loneKeyDown(at: 0)); _ = m.handle(.loneKeyUp(at: 0.5))     // a hold, ended: stage is finishing
+        #expect(m.stage == .finishing)
+        #expect(m.handle(.loneKeyDown(at: 1)) == out(.none, false))
+        _ = m.handle(.ended)
+        #expect(m.handle(.loneKeyDown(at: 2)) == out(.begin, false))
+    }
+
+    @Test func theKeysLabelsAreWhatThePagesAndTheMenuSay() {
+        #expect(DictationKey.chord.label == PushToTalk.chordLabel)
+        #expect(DictationKey.rightCommand.label == "Right \u{2318}")
+        #expect(DictationKey.chord.menuName == "Command+Shift+Space" && DictationKey.rightCommand.menuName == "Right Command key alone")
+        #expect(DictationKey(rawValue: "rightCommand") == .rightCommand && DictationKey(rawValue: "nonsense") == nil)
+        #expect(DictationKey.allCases == [.chord, .rightCommand])
+    }
+}
+
 @Suite("Dictation wire: what a page may say and what Conn tells it") struct WireTests {
     @Test func theListedMessagesDecode() {
         #expect(DictationPageMessage.decode(["type": "hello"]) == .hello)
@@ -453,6 +675,24 @@ import ConnCore
         #expect(DictationPageMessage.decode(["type": "settle", "landed": "ab", "final": "b", "start": 0, "end": 9]) == nil)
         #expect(DictationPageMessage.decode(["type": "settle", "landed": String(repeating: "x", count: 20_001), "final": "b", "start": 0, "end": 1]) == nil)
         #expect(DictationPageMessage.decode(["type": "settle", "landed": "a", "final": "b"]) == nil)
+    }
+
+    @Test func theBoxReadinessAndTheSettingsButtonDecode() {
+        #expect(DictationPageMessage.decode(["type": "target", "on": true]) == .target(true))
+        #expect(DictationPageMessage.decode(["type": "target", "on": false]) == .target(false))
+        #expect(DictationPageMessage.decode(["type": "openSettings"]) == .openSettings)
+        // The page is outside Conn's trust: a readiness that is not a plain Bool says nothing, and a settings request carries no argument Conn would read.
+        #expect(DictationPageMessage.decode(["type": "target"]) == nil)
+        #expect(DictationPageMessage.decode(["type": "target", "on": "yes"]) == nil)
+        #expect(DictationPageMessage.decode(["type": "openSettings", "url": "file:///etc/hosts"]) == .openSettings)
+    }
+
+    @Test func aNoteForADeniedMicrophoneAsksThePageForItsSettingsButton() {
+        let plain = DictationPageEvent.state(.idle, note: "n", warn: true).json
+        #expect(plain["settings"] == nil)
+        let denied = DictationPageEvent.state(.idle, note: "Conn cannot use the microphone.", warn: true, settings: true).json
+        #expect(denied["settings"] as? Bool == true)
+        #expect(denied["note"] as? String == "Conn cannot use the microphone.")
     }
 
     @Test func theNamesAreCapped() {

@@ -11,7 +11,10 @@ struct PhotoButton: View {
 
     var body: some View {
         let _ = bar.tick
-        Button { photos.importing = true } label: { Image(systemName: "photo").frame(minHeight: 17) }
+        Button { photos.importing = true } label: {
+            // The button style's padding makes up the rest of the icon button's size.
+            Image(systemName: "photo").frame(width: BarStyle.iconWidth - 2 * BarStyle.addPad, height: BarStyle.iconHeight - 2 * BarStyle.buttonPadY)
+        }
             .buttonStyle(BarButtonStyle(filled: false))
             .disabled(!photos.canAdd)
             .help(photos.offReason ?? "Add photos (you can also paste or drop pictures)")

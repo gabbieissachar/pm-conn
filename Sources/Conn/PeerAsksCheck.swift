@@ -5,7 +5,8 @@
 // `run.sh` serves the second machine (`fake-m2`) beside the first (`fake`); both hold the pane ids `w01:p1` and `w01:p2`, and it copies the made-up `peer-asks.json` (Resources/fixture) to a scratch
 // file the check may rewrite. The file holds one ask for mac2's `w01:p1` and three that must join no row: one that names this Mac's session under mac2's id, one for a machine that is not in the
 // fleet, and one that uses this Mac's own id. What it proves: the far ask is on the far agent's row and in the count and no local row or read mark is touched; a click on that row opens no
-// conversation of this Mac's reader and the notice names the machine; Watch does not offer the agent a column and its header, when a column holds it, shows the machine; a file that stops
+// conversation of this Mac's reader and the notice names the machine; Watch does not offer the agent a column and its header, when a column holds it, shows the machine (all with no list from the
+// reader of that machine's conversations: `far-sessions` covers a list that has them); a file that stops
 // being the peer feed takes the far asks away and leaves the local ones.
 //
 // Name it without `fleet`: the fleet check ends by stopping mac2's stand-in (its own steps), so a check that runs after it finds mac2 down. It is not part of the plain full `--ui-check` (that launch has one machine and says SKIP);
@@ -68,7 +69,7 @@ enum PeerAsksCheck {
             await wait(0.5)
             await Capture.window(to: URL(fileURLWithPath: d).appendingPathComponent("peer-asks-notice.png"), webSnapshots: false)
         }
-        report("a Watch column never opens a local conversation on a far ask's reply (it looks at this Mac's own asks only)", model.watch.openAskTurnID(farAsk.session) == nil, "turn=\(model.watch.openAskTurnID(farAsk.session) ?? "-")")
+        report("a Watch column takes no asking reply from a far ask while the reader's list does not hold its conversation", model.watch.openAskTurnID(farAsk.session) == nil, "turn=\(model.watch.openAskTurnID(farAsk.session) ?? "-")")
         model.select(near); await wait(0.4)
         report("an agent of the first machine has no such notice", model.noTranscriptMachine == nil, "notice=\(model.noTranscriptMachine ?? "-")")
 

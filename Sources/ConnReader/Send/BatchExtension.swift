@@ -73,8 +73,8 @@ import Combine
         return bar.boxEnabled && !bar.isHeld && !bar.flight && !bar.sendingHere && !bar.typed.isEmpty && !SendRules.isCommand(bar.typed)
     }
 
-    /// Edit is off only while a message is held (the page's `editItem`).
-    public var canEdit: Bool { bar.map { !$0.isHeld } ?? false }
+    /// Edit is off while a message is held (the page's `editItem`) and while dictation is writing into the box (slice D3).
+    public var canEdit: Bool { bar.map { !$0.isHeld && !$0.dictating } ?? false }
 
     /// The list line for a comment: what it is about, from the pointer as it will be sent.
     public func rows() -> [BatchRow] {
@@ -121,6 +121,8 @@ import Combine
     /// on its way, as the page's `addToBatch` does: only the Undo window stops it.
     @discardableResult public func add() -> Bool {
         guard let bar, let c = conversation, let store, !bar.isHeld else { return false }
+        // Add while dictation is writing stops it or waits for it, as Send does (slice D3).
+        if bar.takenByExtension() { return false }
         let typed = bar.typed
         guard !typed.isEmpty else { return false }
         if SendRules.isCommand(typed) { bar.notify("A command goes on its own, so it cannot join a batch.", isError: true); return false }

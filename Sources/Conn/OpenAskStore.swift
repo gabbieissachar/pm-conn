@@ -161,6 +161,7 @@ final class OpenAskStore: ObservableObject {
     }
 
     /// A check holds the polling still while it feeds the store answers by hand (`apply`): a poll that lands in between would put the fixture's asks back and make the step depend on the clock.
+    /// That holds for a poll already on its way when the check paused too: its answer is dropped.
     var pollingPaused = false
 
     func refresh() {
@@ -175,6 +176,7 @@ final class OpenAskStore: ObservableObject {
             let feed = await Self.withTimeout(4, source)
             guard let self = self else { return }
             self.inFlight = false
+            guard !self.pollingPaused else { return }
             self.apply(feed)
         }
     }
@@ -197,6 +199,7 @@ final class OpenAskStore: ObservableObject {
             let feed = await Self.withTimeout(4, store.fallback)
             guard let self = self else { return }
             self.inFlight = false
+            guard !self.pollingPaused else { return }
             self.apply(feed)
         }
     }

@@ -2,6 +2,11 @@
 import SwiftUI
 
 extension ReaderModel {
+    /// Dictation's keys (the chord, Escape) work from the bar's box and from this conversation.
+    func wireDictation(_ bar: MessageBarModel) {
+        bar.dictation?.conversationHasKeyboard = { [weak self] in self?.controller.holdsKeyboard ?? false }
+    }
+
     /// The writes switch, live: builds or drops the writer and the bar's sender together, and tells the marks (the star and the answer sheet read the writer and the sender, so they follow).
     /// Turning on needs a `writesMaker` (a column has none and follows the Reader column's bar); the maker may refuse (a scripted launch that is not a fixture launch), and then
     /// nothing changes and the answer is false. `saving` is false for the launch's own first state. A message already in its Undo window is not sent when writes go off before it

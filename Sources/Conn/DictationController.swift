@@ -31,6 +31,7 @@ final class DictationDefaults: DictationSettings {
 final class DictationController: ObservableObject {
     static let appleKey = "conn.dictation.cleanup.apple"
     static let haikuKey = "conn.dictation.cleanup.haiku"
+    static let keyKey = "conn.dictation.key"
 
     private let defaults: UserDefaults
     private let settings: DictationDefaults
@@ -43,7 +44,7 @@ final class DictationController: ObservableObject {
     var makeSource: () throws -> DictationAudioSource
     /// What the recognizer is told, for the page that is dictating (its conversation's agent first). Set by the app model.
     var nameSources: (_ shownSession: String?) -> DictationNameSources = { _ in DictationNameSources() }
-    /// The surface a key press belongs to: the one that has the keyboard focus (a web page's message box today). A check replaces it.
+    /// The surface a key press belongs to: the one that has the keyboard focus (a web page's message box or a native bar). A check replaces it.
     var focusedBox: () -> (any DictationSurface)? = { nil }
     /// A person's launch starts a press from a page only when Conn is the active app and the page's window has the keyboard, so a page cannot open the microphone while Conn is in the
     /// background. A scripted launch has no key window, so it does not ask (it never opens the real microphone anyway).
@@ -52,6 +53,24 @@ final class DictationController: ObservableObject {
     var acceptsSyntheticEvents = false { didSet { if acceptsSyntheticEvents != oldValue { broadcastConfig() } } }
     /// Replaces the two real passes (a check's stand-ins); nil uses Apple's model and Claude Haiku.
     var passesOverride: [CleanupPass]?
+    /// The "Open System Settings" button on the microphone note: the Privacy page for the microphone. A scripted launch must never open System Settings (a window that takes the focus), so its
+    /// opener does nothing; a check replaces it and counts.
+    var openSettings: () -> Void
+    /// What the system says about the microphone, read when Conn comes back to the front (it never asks). A check replaces it.
+    var microphoneAccess: () -> MicrophoneAccess = { MicrophoneAccess.current() }
+    /// Test hook: how many times a page asked for System Settings.
+    private(set) var settingsRequests = 0
+
+    /// Which key starts a press from the keyboard: the chord (the default) or the right Command key alone. One at a time; the Dictation menu chooses. Saved in the settings.
+    @Published var key: DictationKey {
+        didSet {
+            guard key != oldValue else { return }
+            defaults.set(key.rawValue, forKey: Self.keyKey)
+            machine.key = key
+            gate.reset()
+            broadcastConfig()
+        }
+    }
 
     @Published var cleanupApple: Bool { didSet { defaults.set(cleanupApple, forKey: Self.appleKey) } }
     @Published var cleanupHaiku: Bool { didSet { defaults.set(cleanupHaiku, forKey: Self.haikuKey) } }
@@ -70,6 +89,10 @@ final class DictationController: ObservableObject {
     private struct WeakBox { weak var box: (any DictationSurface)? }
     private var boxes: [ObjectIdentifier: WeakBox] = [:]
     private var registered: [ObjectIdentifier: [String]] = [:]
+    /// The pages that said a press has a box to go into (their message box, or a registered box with the keyboard focus). The chord and the menu start only on such a page.
+    private var readyPages: Set<ObjectIdentifier> = []
+    /// The pages that were shown the "cannot use the microphone" note, so it can be taken away once access is on.
+    private var deniedPages: Set<ObjectIdentifier> = []
     /// What the last press on a box wrote and replaced, for the learning that follows an edit.
     private var landings: [ObjectIdentifier: [ReplacementTable.Applied]] = [:]
     private var session: DictationSession?
@@ -87,6 +110,10 @@ final class DictationController: ObservableObject {
     private var machine = PushToTalk() {
         didSet { let free = machine.mode == .handsFree; if free != handsFree { handsFree = free } }
     }
+    /// The right Command key's gate (README "Dictation in the reader's text boxes"): it believes the key only after a quarter second alone.
+    private var gate = LoneKeyGate()
+    /// How the gate's one tick is asked for: the wait, then `loneKeyTick`. A check replaces it with nothing and ticks by hand, with the events' own times.
+    var scheduleLoneKeyTick: (TimeInterval) -> Void = { _ in }
     private var monitor: Any?
     private var resignObserver: NSObjectProtocol?
     private var activeObserver: NSObjectProtocol?
@@ -101,11 +128,17 @@ final class DictationController: ObservableObject {
         self.keychain = keychain
         cleanupApple = defaults.bool(forKey: Self.appleKey)
         cleanupHaiku = defaults.bool(forKey: Self.haikuKey)
+        key = DictationKey(rawValue: defaults.string(forKey: Self.keyKey) ?? "") ?? .chord
         settings = DictationDefaults(defaults)
         replacements = ReplacementStore.load(from: settings)
         makeSource = scripted ? { throw DictationAudioError.disabled("The microphone is off in a scripted launch.") } : { MicrophoneSource() }
+        openSettings = scripted ? {} : { DictationController.openMicrophoneSettings() }
         requiresKeyWindow = !scripted
         focusedBox = { [weak self] in self?.boxWithKeyboardFocus() }
+        machine.key = key
+        scheduleLoneKeyTick = { [weak self] wait in
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { MainActor.assumeIsolated { self?.loneKeyTick(at: ProcessInfo.processInfo.systemUptime) } }
+        }
         Task { await refresh() }
     }
 
@@ -115,34 +148,41 @@ final class DictationController: ObservableObject {
 
     func register(_ box: any DictationSurface) {
         // A surface freed without `unregister` leaves its rows behind, and a new one can be given its address: drop them first.
-        for (id, held) in boxes where held.box == nil { boxes[id] = nil; registered[id] = nil; landings[id] = nil; latestSerial[id] = nil }
+        for (id, held) in boxes where held.box == nil { boxes[id] = nil; registered[id] = nil; landings[id] = nil; latestSerial[id] = nil; readyPages.remove(id); deniedPages.remove(id) }
         boxes[ObjectIdentifier(box)] = WeakBox(box: box)
     }
 
     func unregister(_ box: any DictationSurface) {
         let id = ObjectIdentifier(box)
-        boxes[id] = nil; registered[id] = nil; landings[id] = nil; latestSerial[id] = nil
+        boxes[id] = nil; registered[id] = nil; landings[id] = nil; latestSerial[id] = nil; readyPages.remove(id); deniedPages.remove(id)
         if pressBox === box { cancelPress() }
     }
 
     /// The page in a box is a new document, or its web process ended: a press that page started has no button to be let go of, so the microphone is given back.
     func pageChanged(_ box: any DictationSurface) {
+        let id = ObjectIdentifier(box)
+        readyPages.remove(id); deniedPages.remove(id)
         if pressBox === box { cancelPress() }
     }
 
     private var liveBoxes: [any DictationSurface] { boxes.values.compactMap(\.box) }
 
+    /// The controller hears `box` (a check asks after the Watch columns are rebuilt).
+    func holds(_ box: any DictationSurface) -> Bool { boxes[ObjectIdentifier(box)]?.box === box }
+
     private func send(_ box: (any DictationSurface)?, _ event: DictationPageEvent) { box?.deliver(event) }
 
-    private func broadcastConfig() { for b in liveBoxes { send(b, .config(language: language, chord: PushToTalk.chordLabel, synthetic: acceptsSyntheticEvents)) } }
+    private func broadcastConfig() { for b in liveBoxes { send(b, .config(language: language, chord: key.label, synthetic: acceptsSyntheticEvents)) } }
 
     /// A message from a page.
     func handle(_ message: DictationPageMessage, from box: any DictationSurface) {
         switch message {
         case .hello:
-            // A script that says hello is a fresh document: a press the old one started is over.
+            // A script that says hello is a fresh document: a press the old one started is over, and what it said about its boxes and its notes is gone with it.
+            let id = ObjectIdentifier(box)
+            readyPages.remove(id); deniedPages.remove(id)
             if pressBox === box { cancelPress() }
-            send(box, .config(language: language, chord: PushToTalk.chordLabel, synthetic: acceptsSyntheticEvents))
+            send(box, .config(language: language, chord: key.label, synthetic: acceptsSyntheticEvents))
         case .language(let l):
             language = l
             broadcastConfig()
@@ -167,7 +207,32 @@ final class DictationController: ObservableObject {
             // A native surface sends this without `decode`'s checks: a range that is backwards or past the text would trap below.
             guard start >= 0, start <= end, end <= landed.utf16.count else { return }
             learn(from: box, landed: landed, final: final, dictated: start..<end, cleaned: cleaned, edited: edited)
+        case .target(let on):
+            if on { readyPages.insert(ObjectIdentifier(box)) } else { readyPages.remove(ObjectIdentifier(box)) }
+        case .openSettings:
+            // Only the page that was shown the note may ask for it, and only while the note stands.
+            guard deniedPages.contains(ObjectIdentifier(box)) else { return }
+            settingsRequests += 1
+            openSettings()
         }
+    }
+
+    /// Test hook: whether the page in this box has said a press has a box to go into.
+    func isReady(_ box: WebBox) -> Bool { readyPages.contains(ObjectIdentifier(box)) }
+
+    /// Whether a press on this surface has somewhere to put the words. A web page says so itself (`.target`); any other surface is a box.
+    private func takesPress(_ box: any DictationSurface) -> Bool { !(box is WebBox) || readyPages.contains(ObjectIdentifier(box)) }
+
+    /// System Settings at Privacy & Security, Microphone.
+    static func openMicrophoneSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") { NSWorkspace.shared.open(url) }
+    }
+
+    /// Conn is the front app again: the person may have turned the microphone on in System Settings, so the note that said it was off goes away on every page that showed it.
+    func recheckMicrophone() {
+        guard !deniedPages.isEmpty, microphoneAccess() == .authorized else { return }
+        for id in deniedPages { if let box = boxes[id]?.box { send(box, .note("", warn: false)) } }
+        deniedPages.removeAll()
     }
 
     // MARK: a press
@@ -194,6 +259,8 @@ final class DictationController: ObservableObject {
         let names = rankedNames(for: box)
         lastNames = names
         send(box, .state(.preparing, note: nil, warn: false, handsFree: machine.mode == .handsFree))
+        // A box that cannot take words cancels as it hears of the press (the native bar: a message in its Undo window, an input method composing). No microphone opens then.
+        guard pressBox === box else { return }
         engineUsed = true
         let s = engine.begin(language: language, names: names, source: source)
         session = s
@@ -226,7 +293,9 @@ final class DictationController: ObservableObject {
             send(box, .done(text: r.text, press: serial))
             finishLanding(r.text, in: box, serial: serial)
         case let .failed(failure):
-            send(box, .state(.idle, note: Self.message(for: failure), warn: true))
+            // A microphone that is off for Conn gets a button to the page that turns it on; the note stays until access is on.
+            if failure == .microphoneDenied { deniedPages.insert(ObjectIdentifier(box)); send(box, .state(.idle, note: Self.message(for: failure), warn: true, settings: true)) }
+            else { send(box, .state(.idle, note: Self.message(for: failure), warn: true)) }
         }
     }
 
@@ -271,7 +340,10 @@ final class DictationController: ObservableObject {
     }
 
     /// The app is no longer the active app: no key-up or pointer-up will come for a press whose button or chord was let go while Conn was away.
-    func appResigned() { automaticStop(.appInactive, saying: "Hands-free stopped when Conn went to the background. Your words are in the box.") }
+    func appResigned() {
+        gate.reset()
+        automaticStop(.appInactive, saying: "Hands-free stopped when Conn went to the background. Your words are in the box.")
+    }
 
     /// The button went up, the chord was released, or a stop was asked for: finish with what was heard.
     func endPress() {
@@ -286,12 +358,13 @@ final class DictationController: ObservableObject {
         }
     }
 
-    /// Escape, or the keyboard was taken away mid-press.
+    /// Escape, or the keyboard was taken away mid-press. Also a box that refuses the press it is being told of, which has no session yet.
     func cancelPress() {
-        guard let s = session, let box = pressBox else { return }
+        guard let box = pressBox else { return }
+        let running = session
         clearPress()
         send(box, .state(.idle, note: nil, warn: false))
-        Task { await s.cancel() }
+        if let running { Task { await running.cancel() } }
     }
 
     /// The Dictation menu's Start and Stop Hands-Free Dictation. A start goes to the box with the keyboard, else the one reader box in sight; with neither it does nothing but beep.
@@ -308,7 +381,7 @@ final class DictationController: ObservableObject {
     /// The reader box a menu start dictates into: the one with the keyboard, else the only one that is visible in the key window.
     private func menuTargetBox() -> (any DictationSurface)? {
         if let focused = focusedBox() { return focused }
-        let visible = liveBoxes.filter { $0.isVisible }
+        let visible = liveBoxes.filter { takesPress($0) && $0.isVisible }
         return visible.count == 1 ? visible[0] : nil
     }
 
@@ -458,14 +531,15 @@ final class DictationController: ObservableObject {
     /// Starts watching the keyboard for the chord. A background launch has no key window, so it does not.
     func startKeyMonitor() {
         guard monitor == nil, supported else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
+        // Mouse buttons are only read, never taken: a click while the right Command key is down means it was the start of a Cmd-click, not a press.
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             DictationController.monitorResult(self, event)
         }
         resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.appResigned() }
         }
         activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in await self?.refresh() }
+            Task { @MainActor in self?.recheckMicrophone(); await self?.refresh() }
         }
     }
 
@@ -496,13 +570,16 @@ final class DictationController: ObservableObject {
 
     /// The decision for one key event: nil swallows it, the event passes it on.
     func handleKey(_ e: NSEvent) -> NSEvent? {
-        guard supported, let input = Self.input(from: e) else { return e }
+        guard supported else { return e }
+        // The lone key's events go through its gate first (a modifier change is never taken, so this never consumes); the chord's rules below are off while it is chosen (the machine's own rule).
+        if key == .rightCommand { feedLoneKey(e) }
+        guard let input = Self.input(from: e) else { return e }
         var target: (any DictationSurface)?
         switch input {
         case let .keyDown(key, mods, isRepeat, _) where key == PushToTalk.chordKey && mods == PushToTalk.chordModifiers && !isRepeat && !machine.isDown:
             switch machine.mode {
             case .idle:
-                // The chord only starts a press when a reader page's box has the keyboard; anywhere else it is not ours. A press already running (words still being finished) keeps the
+                // The chord only starts a press when the keyboard is in a reader page or a native reader; anywhere else it is not ours. A press already running (words still being finished) keeps the
                 // microphone: the chord is not ours then either.
                 target = session == nil ? focusedBox() : nil
                 if target == nil { return e }
@@ -524,8 +601,51 @@ final class DictationController: ObservableObject {
         return outcome.consume ? nil : e
     }
 
+    /// The right Command key, from its own events: the device flag 0x10 says which Command key went down or up (`keyCode` 54), and anything else while it is down (a key, a click, another
+    /// modifier) says it was the first half of a shortcut. What comes out of the gate goes to the machine as the key's real down and up times.
+    private func feedLoneKey(_ e: NSEvent) {
+        let waitingBefore = gate.isWaiting
+        var out: [LoneKeyEvent] = []
+        switch e.type {
+        case .flagsChanged:
+            if e.keyCode == 54 { out = e.modifierFlags.rawValue & 0x10 != 0 ? gate.keyDown(at: e.timestamp) : gate.keyUp(at: e.timestamp) }
+            else { out = gate.otherInput(at: e.timestamp) }
+        case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            out = gate.otherInput(at: e.timestamp)
+        default:
+            break
+        }
+        // One tick for each key that starts waiting; one that comes after the key is gone finds nothing to do (the gate judges by the key's own time).
+        if gate.isWaiting, !waitingBefore { scheduleLoneKeyTick(LoneKeyGate.waitSeconds) }
+        applyLone(out)
+    }
+
+    /// The gate's one tick: a key still down and alone after the wait is believed. The timer calls this with the clock; a check calls it with the events' own times.
+    func loneKeyTick(at now: TimeInterval) {
+        applyLone(gate.tick(at: now))
+    }
+
+    /// What the gate said, for the machine. A press starts only when a reader page that has a box has the keyboard, as the chord's does; a tap that stops hands-free works wherever the keyboard is.
+    private func applyLone(_ events: [LoneKeyEvent]) {
+        for event in events {
+            let input: PushToTalkInput
+            switch event {
+            case .down(let at): input = .loneKeyDown(at: at)
+            case .up(let at): input = .loneKeyUp(at: at)
+            case .interrupted: input = .loneKeyInterrupted
+            }
+            var target: (any DictationSurface)?
+            if case .loneKeyDown = input, machine.mode == .idle {
+                target = session == nil ? focusedBox() : nil
+                if target == nil { continue }
+            }
+            perform(machine.handle(input).command, in: target)
+        }
+    }
+
     /// The surface that has the keyboard focus, if any.
     private func boxWithKeyboardFocus() -> (any DictationSurface)? {
-        liveBoxes.first { $0.hasKeyboardFocus }
+        // Only a surface with a box to go into (a page says so itself): a press for a page with nowhere to put the words would open the microphone and close it again.
+        liveBoxes.first { $0.hasKeyboardFocus && takesPress($0) }
     }
 }
