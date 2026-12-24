@@ -4,8 +4,9 @@
 // A change is shown once it is saved: it is sent, and the list the store answers with replaces ours. A refused or lost write changes nothing on
 // screen, says why in the notice, and is followed by a fresh read. A read that started before a write finished is dropped, since it may be older.
 // With no backend and no writer, or with the writes switch off (slice Q1), every control says so and nothing is sent. Reads are three small GETs, on open, after
-// every write of our own and every ten seconds while the column is on screen. A reader made without the marks (a Watch column, until ROADMAP N140)
-// has none: no button, no panel and no read. Foundation and SwiftUI only: macOS and iOS.
+// every write of our own and every ten seconds while the column is on screen. A reader can be made without the marks (no button, no panel and no
+// read), and a reader can follow another's marks (a Watch column follows the Reader column's: ROADMAP N140). Foundation and SwiftUI only: macOS and iOS.
+import Combine
 import SwiftUI
 
 @MainActor public final class MarksModel: ObservableObject {
@@ -32,6 +33,15 @@ import SwiftUI
 
     /// The stand-in a fixture launch, the iPhone app and the tests set; none means the real routes through the model's own source and writer.
     public var backend: MarksBackend?
+    /// The writer the app lends a reader that has none of its own (a Watch column borrows the Reader column's, as its permission cards do). The Sheet
+    /// panel writes with it too.
+    public var writerSource: (() -> ReaderWriter?)?
+    var writer: ReaderWriter? { writerSource?() ?? host?.writer }
+    private var followed: AnyCancellable?
+    /// A pin of another conversation goes here when set, instead of taking the place of the one on screen (a Watch column hands it to the column
+    /// rule, so its conversation and the message bar's recipient stay). `conv` is the conversation's own id, `showHidden` says the pinned part is
+    /// hidden. false: nothing could take it.
+    public var openElsewhere: ((_ conv: String, _ uid: String, _ showHidden: Bool) -> Bool)?
     public var pollInterval: Double = 10
     public var noticeSeconds: Double = 8
 
@@ -40,7 +50,7 @@ import SwiftUI
     /// The writes switch (`ReaderModel.setWrites`): off, every control says why and nothing is sent, whatever backend or writer is held. On unless the app turned it off.
     @Published public var writesEnabled = true
 
-    /// Whether this reader has the marks (`ReaderModel`'s `withMarks`): the Reader column has, a Watch column has not. Set once, when it joins.
+    /// Whether this reader has the marks (`ReaderModel`'s `withMarks`). Set once, when it joins.
     public private(set) var isOn = true
 
     private weak var host: ReaderModel?
@@ -57,6 +67,13 @@ import SwiftUI
     private var undoAction: (() -> Void)?
 
     public init() {}
+
+    /// Joins these marks to another reader's: the same stand-in if it has one, its writer (lent at each use) and its writes switch, followed live.
+    public func follow(_ other: MarksModel, writer: @escaping () -> ReaderWriter?) {
+        backend = other.backend
+        writerSource = writer
+        followed = other.$writesEnabled.sink { [weak self] on in MainActor.assumeIsolated { self?.writesEnabled = on } }
+    }
 
     // MARK: Joining the reader
 
@@ -128,8 +145,8 @@ import SwiftUI
         return k
     }
 
-    public var canWrite: Bool { writesEnabled && (backend != nil || host?.writer != nil) }
-    private var resolved: MarksBackend { backend ?? LiveMarksBackend(reader: host?.source as? ReaderRouteSource, writer: host?.writer) }
+    public var canWrite: Bool { writesEnabled && (backend != nil || writer != nil) }
+    private var resolved: MarksBackend { backend ?? LiveMarksBackend(reader: host?.source as? ReaderRouteSource, writer: writer) }
 
     // MARK: Reading
 
@@ -173,6 +190,9 @@ import SwiftUI
     /// Reads now without waiting (a conversation opened).
     func refreshSoon() { Task { await self.refresh() } }
 
+    /// What else is read on the marks' beat (the Sheet button's marked replies, slice Q9).
+    var alsoPoll: (@MainActor () async -> Void)?
+
     /// The column is on screen (or not): only a column on screen asks the reader every few seconds.
     func setVisible(_ v: Bool) {
         pollTask?.cancel(); pollTask = nil
@@ -181,6 +201,7 @@ import SwiftUI
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh()
+                await self?.alsoPoll?()
                 try? await Task.sleep(nanoseconds: UInt64(max(0.01, interval) * 1_000_000_000))
                 if self == nil { return }
             }
@@ -358,8 +379,8 @@ import SwiftUI
 
     // MARK: Going to a mark
 
-    /// Goes to the turn a pin names: in this conversation by id, in another by opening it at the turn. A hidden part is shown first, in whichever
-    /// conversation it is hidden (a hidden turn is one line otherwise).
+    /// Goes to the turn a pin names: in this conversation by id, in another by opening it at the turn (or by handing it to `openElsewhere`). A
+    /// hidden part is shown first, in whichever conversation it is hidden (a hidden turn is one line otherwise).
     public func open(_ m: Mark) { go(uid: m.uid, conv: m.conv, hiddenPart: m.part) }
 
     /// A queued reply is gone to at its "Reply" line, as the page lands on the reply card (`openQueued`).
@@ -378,9 +399,17 @@ import SwiftUI
 
     private func go(uid: String, conv: String, hiddenPart: MarkPart, atReply: Bool = false) {
         guard let host, !uid.isEmpty else { return }
-        if !showHidden, store.isHidden(uid: uid, part: hiddenPart) { setShowHidden(true) }
+        let here = conversationIDs.contains(conv), hidden = store.isHidden(uid: uid, part: hiddenPart)
+        if !here, let openElsewhere {
+            closePanel()
+            // A mark is kept under the session id it was made under; an older one of the conversation's ids is opened as the conversation.
+            let id = host.conversations.first { $0.id == conv || $0.ids.contains(conv) }?.id ?? conv
+            if !openElsewhere(id, uid, hidden) { notify("That conversation cannot be opened from here.", error: true) }
+            return
+        }
+        if !showHidden, hidden { setShowHidden(true) }
         closePanel()
-        if !conversationIDs.contains(conv) { host.show(session: conv, message: uid) }
+        if !here { host.show(session: conv, message: uid) }
         else if atReply { host.goToReply(uid) }
         else { host.go(to: uid) }
     }

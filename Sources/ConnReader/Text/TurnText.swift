@@ -182,7 +182,8 @@ public enum TurnTextMaker {
     /// (folds, steps, code, quotes, lists and pictures) added `+q8` and raised it to `l2c-9`, since a turn cached at `l2c-8` has none of its look. Q6 (the page's
     /// wake-up rows and divider lines) also raised it to `l2c-9`, with `+q6`, and Q3b (the header line's runs carry their role for the layout that follows the width)
     /// also raised it to `l2c-9`, with `+q3b`; where those met the number stayed `l2c-9` and every id is kept.
-    public static let version = "l2c-9+c5+d1+c3+q2+q3+q10+q8+q6+q3b"
+    /// Q9 (the Sheet button) added `+q9`; where it met those the number stayed `l2c-9`.
+    public static let version = "l2c-9+c5+d1+c3+q2+q3+q10+q8+q6+q3b+q9"
 
     static let body = FontKey(size: PageTokens.Size.body)
     /// The line of small type under and between the page's parts: the time, the Reply line, a fold's line end (the page's `.who`, 12).

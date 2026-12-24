@@ -155,6 +155,24 @@ enum NativeReaderMarksCheck {
         let label = marks.store.pins.first { $0.key == key }?.description ?? ""
         report("native reader marks: a pin's description is cut to one line of 80 characters", saved80 && label.count == 80 && !label.contains("\n") && label.hasPrefix("A label over two lines"), "length=\(label.count)")
 
+        // 5b. The reply's Sheet button (slice Q9): the asking reply has it, the panel marks the reply and takes the mark off. The marks stay in memory.
+        let savedSheets = reader.sheetFix.backend
+        reader.sheetFix.backend = FixtureSheetFlags()
+        c.scrollToTurn(uid: uid(10)); c.settle(); await wait(0.3)
+        let sheetOpened = click("conn-reader:turn?a=flag-sheet&v=none", turn: 10)
+        _ = await NativeReaderCheck.until(wait, 5) { reader.sheetFix.panel != nil }
+        let unmarked = reader.sheetFix.panel?.line
+        await reader.sheetFix.setMarked(true)
+        let marked = reader.sheetFix.panel?.marked == true && reader.openKeys(of: uid(10)).contains("flagged:reply")
+        await wait(0.5)
+        await shot(model, "native-reader-marks-sheet-light.png")
+        await reader.sheetFix.setMarked(false)
+        report("native reader marks: an asking reply's Sheet opens its panel, which marks the reply and clears the mark",
+               sheetOpened && unmarked == "Not marked. It has no answer sheet." && marked && reader.sheetFix.panel?.marked == false && !reader.openKeys(of: uid(10)).contains("flagged:reply"),
+               "clicked=\(sheetOpened) line=\(unmarked ?? "none") marked=\(marked)")
+        reader.sheetFix.closePanel()
+        reader.sheetFix.backend = savedSheets
+
         // 6. The panels, in both appearances.
         for (name, panel) in [("pins", MarksModel.Panel.pins), ("queue", .queue)] {
             marks.togglePanel(panel)
@@ -240,15 +258,15 @@ enum NativeReaderMarksCheck {
         report("native reader marks: three marks in and below the window of a \(turns)-turn conversation leave the window's top line where it was",
                reader.whole && reader.turnCount == turns && marks.store.pins.count == 1 && marks.hiddenHere.count == 61 && marks.queueHere.count == 1 && moved < 1.5,
                "tops \(tops.map { pt($0) }) to \(after.map { pt($0) }); turns=\(reader.turnCount) three changes in \(String(format: "%.0f", pinMs)) ms, the turn at the top line moved \(String(format: "%.1f", moved)) pt, load \(loadBefore) then \(load())")
-        // Far above the window (a mark that arrives from another device): TextKit 2 settles the heights it only estimated for the turns above the
-        // window on the next layout passes, and that moves the text under the top line by what the estimates were off. Reported, not asserted.
+        // Far above the window (a mark that arrives from another device): the text under the window's top line stays where it was, after TextKit 2
+        // has settled the heights it only estimated for the turns above the window (ROADMAP N180).
         let topsAbove = [mid, mid + 1].map { c.turnTop(uid: lu($0)) ?? .nan }
         await marks.toggle(.pin, uid: lu(mid - 40), part: .reply)
         await marks.toggle(.hide, uid: lu(mid - 2), part: .message)
-        c.settle(); await wait(0.5); c.settle()
+        c.settle(); await wait(1.3); c.settle()  // the put-back goes on for a second
         let afterAbove = [mid, mid + 1].map { c.turnTop(uid: lu($0)) ?? .nan }
         let movedAbove = zip(topsAbove, afterAbove).map { abs($0 - $1) }.max() ?? .nan
-        report("native reader marks: marks far above the window are applied, and the move TextKit's estimates settle to is measured", marks.store.pins.count == 2 && movedAbove.isFinite,
+        report("native reader marks: marks far above the window leave the text under its top line where it was", marks.store.pins.count == 2 && movedAbove < 1.5,
                "two changes 40 turns above: tops \(topsAbove.map { pt($0) }) to \(afterAbove.map { pt($0) }), moved \(String(format: "%.1f", movedAbove)) pt")
         // Showing sixty hidden parts at once rebuilds sixty turns in place: how long, and does the top line stay.
         let before = c.turnTop(uid: lu(mid)) ?? .nan

@@ -131,6 +131,44 @@ import AppKit
         #expect(lineAfter.offset == line.offset && abs(lineAfter.y - line.y) < 1, "line \(line) then \(lineAfter)")
     }
 
+    /// The turn at the window's top can start in text that was never laid out: after a follow the iPhone holds only what it shows. TextKit's own place for that start is then a guess (118,000 points
+    /// off in the iPhone check, so a fold on the newest reply threw the window 325 replies up). The window is put back by the paragraph at its top, which is drawn, also when the turn
+    /// comes again with other words above that paragraph.
+    @Test(arguments: [false, true]) func theTopLineStaysWhenItsTurnStartsInTextNeverLaidOut(_ longerAbove: Bool) throws {
+        let c = ReaderController()
+        c.container.frame = NSRect(x: 0, y: 0, width: 640, height: 600)
+        // Turn 200 is many short paragraphs, each with words of its own.
+        let long = (0..<200).map { p in "p\(p) " + (0..<20).map { "w\($0 % 13)" }.joined(separator: " ") }.joined(separator: "\n\n")
+        func turn200(_ message: String) -> TurnText { TurnTextMaker.make(Turn(uid: "t200", message: message, reply: long, verdict: "no-action"), open: ["reply"]) }
+        c.install((0..<400).map { $0 == 200 ? turn200("Ask 200") : built($0, words: $0 % 7 == 0 ? 900 : 40) })
+        func paragraph(at offset: Int) -> String {
+            let text = c.storage.string as NSString
+            return text.substring(with: text.paragraphRange(for: NSRange(location: offset, length: 0)))
+        }
+        // Far into a long turn that nothing has shown yet.
+        c.jump(to: c.turnStarts[200] + 8000, dy: 0); c.settle()
+        let line = try topLine(c), words = paragraph(at: line.offset)
+        #expect(c.turnIndex(atOffset: line.offset) == 200 && words.hasPrefix("p"), "\(words.prefix(20))")
+        let a = try #require(c.anchor())
+        #expect(a.uid == "t200")
+        #expect(!a.measured && a.into > 0, "the turn's start could be placed: this test has lost its case")
+        if longerAbove {
+            // The turn itself comes again with more above the top paragraph, as a chip's or a pin's new word does.
+            c.replaceTurn(at: 200, with: turn200("Ask 200, with a few more words above"))
+        } else {
+            // The next turn is put in again, as a fold does, and TextKit then lays out the text above the window: what its guess stood for moves.
+            c.replaceTurn(at: 201, with: built(201, words: 3000, open: ["reply"]))
+            try layOut(c, from: c.turnStarts[200], to: line.offset)
+        }
+        c.restore(a)
+        c.settle()
+        let after = try topLine(c), shown = paragraph(at: after.offset)
+        #expect(shown == words && abs(after.y - line.y) < 1, "\(words.prefix(6)) at \(line.y) then \(shown.prefix(6)) at \(after.y)")
+        // And the looks that follow a put-back find nothing left to correct.
+        let off = try #require(c.drift(from: a))
+        #expect(abs(off) < 1, "drift \(off)")
+    }
+
     /// The turn at the top got shorter than the depth the anchor was read at ("Show less" near the end): the window stops at the end. The place past it is not asked for again and again.
     @Test func aPutBackPastTheEndStopsAtTheEnd() throws {
         let c = reader()

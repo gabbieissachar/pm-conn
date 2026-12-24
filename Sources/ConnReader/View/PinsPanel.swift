@@ -55,11 +55,12 @@ struct PinsPanel: View {
         let shown = rows
         let hereCount = marks.pinsHere.count
         MarksCard(title: "Pins", identifier: "native-reader-pins-panel", close: marks.closePanel) {
-            Picker("", selection: $marks.pinsOfEveryConversation) {
-                Text("This conversation \u{00B7} \(hereCount)").tag(false)
-                Text("All conversations \u{00B7} \(marks.store.pins.count)").tag(true)
+            // Shorter words where a narrow Watch column has no room for the full ones.
+            ViewThatFits(in: .horizontal) {
+                scope("This conversation \u{00B7} \(hereCount)", "All conversations \u{00B7} \(marks.store.pins.count)")
+                scope("This one \u{00B7} \(hereCount)", "All \u{00B7} \(marks.store.pins.count)")
             }
-            .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 12).padding(.vertical, 8)
+            .padding(.horizontal, 12).padding(.vertical, 8)
             if !marks.canWrite { MarksNote(text: MarksModel.writesOffText) }
             if let why = marks.unreadText { MarksNote(text: why) }
             if shown.isEmpty {
@@ -83,6 +84,15 @@ struct PinsPanel: View {
                 }
             }
         }
+    }
+
+    /// The switch between this conversation's pins and every conversation's.
+    private func scope(_ here: String, _ all: String) -> some View {
+        Picker("", selection: $marks.pinsOfEveryConversation) {
+            Text(here).tag(false)
+            Text(all).tag(true)
+        }
+        .pickerStyle(.segmented).labelsHidden()
     }
 
     private func editor(_ p: Mark) -> some View {

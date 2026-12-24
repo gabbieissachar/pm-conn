@@ -4,12 +4,22 @@ import Foundation
 
 public enum BarPointer {
     /// Quoted words come from an agent's reply. Should the line ever land in a shell, `$`, backticks and backslashes are what could run or escape
-    /// there, so quotes drop them.
+    /// there, so quotes drop them. White space is the page's (JavaScript's) and so is the length, in UTF-16 units; a cut that would leave half of
+    /// a surrogate pair leaves the whole pair out (the page sends the half).
     public static func clip(_ text: String, _ max: Int) -> String {
-        let cleaned = String(String.UnicodeScalarView(text.unicodeScalars.filter { $0 != "`" && $0 != "$" && $0 != "\\" }))
-        let t = cleaned.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard t.count > max else { return t }
-        return String(t.prefix(max - 1)).trimmingCharacters(in: .whitespaces) + "\u{2026}"
+        let t = dropping("`$\\", from: text).unicodeScalars.split(whereSeparator: SheetRules.isJSSpace).map { String($0) }.joined(separator: " ")
+        guard t.utf16.count > max else { return t }
+        var units = t.utf16.prefix(max - 1)
+        if let last = units.last, UTF16.isLeadSurrogate(last) { units = units.dropLast() }
+        var head = String(decoding: units, as: UTF16.self)
+        if head.hasSuffix(" ") { head.removeLast() }
+        return head + "\u{2026}"
+    }
+
+    /// The text without these characters, taken out scalar by scalar as the page's patterns do.
+    private static func dropping(_ characters: String, from text: String) -> String {
+        let out = characters.unicodeScalars
+        return String(String.UnicodeScalarView(text.unicodeScalars.filter { !out.contains($0) }))
     }
 
     /// The time of day as the reader writes it: `14:02`.
@@ -29,14 +39,16 @@ public enum BarPointer {
         return f.string(from: date) + " " + time(at, timeZone: timeZone)
     }
 
-    /// The first words of a reply: its first non-empty line with the markdown marks off.
+    /// The first words of a reply: its first non-empty line with the markdown marks off. Lines end at the line-feed scalar (a CRLF is one Swift
+    /// character, so a split by characters would not see it), and white space is the page's.
     static func opening(_ reply: String) -> String {
-        let marks = CharacterSet(charactersIn: " \t\n\r#>*-.)|0123456789")
-        for line in reply.split(separator: "\n", omittingEmptySubsequences: false) {
-            var s = Substring(line)
-            while let c = s.unicodeScalars.first, marks.contains(c) { s = s.dropFirst() }
-            let t = String(s).filter { $0 != "*" && $0 != "`" && $0 != "_" }.trimmingCharacters(in: .whitespaces)
-            if !t.isEmpty { return t }
+        let marks = "#>*-.)|0123456789".unicodeScalars
+        for line in reply.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false) {
+            let marked = line.drop { SheetRules.isJSSpace($0) || marks.contains($0) }
+            var t = dropping("*`_", from: String(marked)).unicodeScalars[...]
+            while let c = t.first, SheetRules.isJSSpace(c) { t = t.dropFirst() }
+            while let c = t.last, SheetRules.isJSSpace(c) { t = t.dropLast() }
+            if !t.isEmpty { return String(t) }
         }
         return ""
     }
@@ -49,11 +61,10 @@ public enum BarPointer {
         let opening = Self.opening(reply)
         if !unheld { text += " (\"\(clip(opening, 60))\")" }
         else if !asks.isEmpty {
-            let joined = asks.map { $0.filter { $0 != "*" && $0 != "_" } }.joined(separator: " / ")
+            let joined = asks.map { dropping("*_", from: $0) }.joined(separator: " / ")
             text += " (\"\(clip(opening, 60))\"), which asked: \"\(clip(joined, 400))\""
         } else {
-            let plain = reply.filter { !"*_#>|".contains($0) }
-            text += ", which began: \"\(clip(plain, 300))\""
+            text += ", which began: \"\(clip(dropping("*_#>|", from: reply), 300))\""
         }
         if !passage.isEmpty { text += ", the part \"\(clip(passage, 100))\"" }
         return text + ": "

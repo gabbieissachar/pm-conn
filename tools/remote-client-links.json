@@ -1,6 +1,0 @@
-{
-  "links": [
-    { "id": "mbp", "ssh": "standin", "herdr": { "session": "fake-m2" } },
-    { "id": "box", "ssh": "standin-box", "herdr": { "session": "fake-m3" } }
-  ]
-}

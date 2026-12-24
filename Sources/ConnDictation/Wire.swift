@@ -16,7 +16,7 @@ public enum DictationPageMessage: Equatable, Sendable {
     case cancel
     /// The EN/VI chip was clicked: the language the next press uses.
     case language(DictationLanguage)
-    /// The registered session names the page read from its server (`fm-session list`).
+    /// The @ list names the page read from its server (`registered-sessions`).
     case names([String])
     /// An edit of dictated text settled (Send, leaving the box, the next press): see `ReplacementLearner`.
     /// `edited` is true only when the box got real keyboard or pointer input since the words landed (the page's script checks `isTrusted`), so a page's own script cannot teach the table.

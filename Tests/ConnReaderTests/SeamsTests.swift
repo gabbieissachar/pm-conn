@@ -124,8 +124,8 @@ import Foundation
     }
 
     @Test func aTurnWhoseIdTheStoresDoNotTakeHasNoMarkButtonsAndItsTextIsWhatItWas() {
-        // The list in the page's order (slice Q3): C3's Queue, then Pin and Hide (the message's, then the reply's), D1's Reply, C4's Answer sheet (its own button, not a pill).
-        #expect(TurnButtons.all.map(\.name) == ["queue", "pin", "hide", "pin", "hide", "reply"] + TurnButton.sheet.map(\.name))
+        // The list in the page's order (slice Q3): C3's Queue, then Pin and Hide (the message's, then the reply's), D1's Reply, Q9's Sheet, C4's Answer sheet (its own button, not a pill).
+        #expect(TurnButtons.all.map(\.name) == ["queue", "pin", "hide", "pin", "hide", "reply", "flag-sheet"] + TurnButton.sheet.map(\.name))
         #expect(!TurnButton.sheet.contains { $0.shows(Self.turn) }, "the turn has no sheet: the Answer sheet link is not for it")
         // Slice C3's buttons (pin, hide, queue) belong to a turn whose id the reader's stores accept; "t1" is not one, so only D1's Reply is drawn.
         let plain = TurnTextMaker.make(Self.turn, buttons: [])

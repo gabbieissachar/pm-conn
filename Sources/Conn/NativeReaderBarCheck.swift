@@ -104,6 +104,23 @@ enum NativeReaderBarCheck {
         report("message bar: the message sent after a Reply is the pointer then the words, and the chip is gone", calls.last?.text == want + "Yes, go ahead." && bar.target == nil, "last=\(calls.last?.text ?? "none")")
         bar.dismissResult()
 
+        // 4b. "Comment on this" (slice Q9): a passage a mouse selected gets the button under it, and pressing it points the bar at that reply with the passage.
+        // The selection is made with copy on select off, so this step writes no clipboard.
+        let copying = reader.copyOnSelect.enabled
+        reader.copyOnSelect.enabled = false
+        if let hit = c.search(passage).first { c.show(hit) }
+        c.settle(); await wait(0.3)
+        c.mouseSelectionEnded()
+        await wait(0.3)
+        let button = c.commentButtonFrame, words = c.commentSelectionFrame
+        await shot(model, "native-reader-bar-comment-light.png")
+        let commented = c.commentOnSelection()
+        report("message bar: a selected passage gets \"Comment on this\" under it, and pressing it points the bar at the reply with the passage",
+               button != nil && words != nil && (button?.minY ?? 0) > (words?.minY ?? .infinity) && commented && bar.target?.pointer == want && c.commentButtonFrame == nil,
+               "button=\(button.map { "\($0)" } ?? "none") words=\(words.map { "\($0)" } ?? "none") commented=\(commented) pointer=\(bar.target?.pointer ?? "none")")
+        bar.dropPointer()
+        reader.copyOnSelect.enabled = copying
+
         // 5. "Ask about this" on a step's sheet points the bar at the step.
         // The run of steps is a folded row: open it, then click its first step.
         reader.toggle("run:0", atTurn: 1); c.settle(); await wait(0.3)
@@ -175,6 +192,88 @@ enum NativeReaderBarCheck {
         bar.sender = sent
         model.appearance = saved.appearance
         bar.text = ""; bar.dropPointer()
+
+        // 11. Cmd+Return with a rival in the window: Conn's compose bar under the pane holds words, and its Send has the same keys. With a passage selected the keys
+        // are "Comment on this"'s and that Send stays quiet; with none they are Send's. The press goes as AppKit sends a key equivalent: the application's key
+        // monitors first (here the reader's), then down the window's views. Anything Send holds is taken back at once, so nothing reaches a pane.
+        if model.endpoint.isStandIn {
+            let was = (mode: model.mode, writes: model.writesEnabled, compose: model.compose, copying: reader.copyOnSelect.enabled)
+            let words = "Half-written words in the compose bar"
+            reader.copyOnSelect.enabled = false
+            model.mode = .agent
+            if !was.writes { model.enableWrites() }
+            model.compose = words
+            await wait(2.6)   // the compose bar is in the window, and the toast about sending is gone
+            reader.show(session: a)
+            _ = await until(wait, 15) { reader.phase == .ready && reader.whole && reader.session == a && bar.conversation == a }
+            c.settle(); await wait(0.5)
+            func press(inText: Bool = true) -> Bool {
+                guard let tv = c.hostedTextView, let win = tv.window,
+                      let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber,
+                                               context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) else { return false }
+                if inText { win.makeFirstResponder(tv) }
+                if let left = c.passCommentKey(e) { _ = win.performKeyEquivalent(with: left) }
+                return true
+            }
+            if let hit = c.search(passage).first { c.show(hit) }
+            c.settle(); await wait(0.3)
+            let pressed = press()
+            await wait(0.4)
+            let quiet = model.held?.phase != .held && model.compose == words
+            report("message bar: with a passage selected, Cmd+Return comments on it and the compose bar's Send stays quiet",
+                   c.watchesCommentKey && pressed && bar.target?.pointer == want && quiet,
+                   "monitor=\(c.watchesCommentKey) pressed=\(pressed) pointer=\(bar.target?.pointer ?? "none") quiet=\(quiet) box=\(model.compose.count) chars")
+            model.undoHeld()
+            bar.dropPointer()
+            c.selectedRange = NSRange(location: 0, length: 0)
+            let again = press()
+            _ = await until(wait, 5) { model.held?.phase == .held }
+            let fired = model.held?.phase == .held
+            model.undoHeld()
+            report("message bar: with nothing selected, Cmd+Return is still the compose bar's Send", again && fired && bar.target == nil,
+                   "pressed=\(again) held=\(fired) agent=\(model.selectedAgent?.name ?? "none")")
+            // A table cell is a text of its own inside the reader's, with its own field editor. Its words cannot be commented, and the keys still must not reach that
+            // Send. A click on this run's own window (README "Test notes") puts the keyboard in a cell of a real table; the step fails if no words end up selected there.
+            try? FakeReaderData.write([FakeReaderData.barTableConversation()], to: dir.appendingPathComponent("table"))
+            reader.source = FolderReaderSource(folder: dir.appendingPathComponent("table"))
+            reader.show(session: FakeReaderData.barTableSession)
+            _ = await until(wait, 15) { reader.phase == .ready && reader.whole && reader.session == FakeReaderData.barTableSession }
+            c.settle(); await wait(0.5)
+            c.scrollToTable(0)
+            _ = await until(wait, 5) { c.tableIsDrawn(0) }
+            await wait(0.5)
+            func selectedInCell() -> Int {
+                guard let tv = c.hostedTextView, let held = tv.window?.firstResponder as? NSView, held !== tv, held.isDescendant(of: tv) else { return 0 }
+                return (held as? NSTextInputClient)?.selectedRange().length ?? 0
+            }
+            model.compose = words
+            var clicked = "no table view"
+            if let tv = c.hostedTextView, let win = tv.window, let table = tv.subviews.first(where: { c.placedTableRects.contains($0.frame) }) {
+                // The first cell's words, a little in from the table's top left corner.
+                let local = NSPoint(x: 24, y: table.isFlipped ? 14 : table.bounds.height - 14)
+                let hit = table.hitTest(table.convert(local, to: tv))
+                clicked = "hit=\(hit.map { String(describing: type(of: $0)) } ?? "nothing")"
+                CheckClick.press(at: table.convert(local, to: nil), in: win, on: hit)
+                await wait(0.4)
+                if selectedInCell() == 0, let field = win.firstResponder as? NSText, field !== tv { field.selectAll(nil) }
+            }
+            let selected = selectedInCell()
+            let holder = c.hostedTextView?.window?.firstResponder.map { String(describing: type(of: $0)) } ?? "none"
+            let pressedInCell = press(inText: false)
+            await wait(0.4)
+            let silent = model.held?.phase != .held && model.compose == words
+            report("message bar: with words selected in a table cell, Cmd+Return does nothing and the compose bar's Send stays quiet",
+                   selected > 0 && pressedInCell && silent && bar.target == nil,
+                   "\(clicked) keyboard=\(holder) selected=\(selected) quiet=\(silent) box=\(model.compose.count) chars")
+            model.undoHeld()
+            if let tv = c.hostedTextView { _ = tv.window?.makeFirstResponder(tv) }
+            model.compose = was.compose
+            if !was.writes { model.disableWrites() }
+            model.mode = was.mode
+            reader.copyOnSelect.enabled = was.copying
+        } else {
+            print("ui-check: SKIP Cmd+Return with a rival Send (needs the stand-in Herdr)")
+        }
         try? FileManager.default.removeItem(at: dir)
         model.nativeReaderOn = saved.on; model.showWeb = saved.web; model.webTab = saved.tab
     }

@@ -207,6 +207,7 @@ final class WatchModel: ObservableObject {
             let id = column.id
             n.onUse = { [weak self] in self?.used(columnID: id) }
             n.onSessionLink = { [weak self] session, message, inReader in self?.sessionLinkClicked(columnID: id, session: session, message: message, inReader: inReader) }
+            n.onPinElsewhere = { [weak self] session, turn, hidden in self?.pinClicked(columnID: id, session: session, turn: turn, hidden: hidden) ?? false }
             panes[column.id] = n
             return n
         }
@@ -287,6 +288,22 @@ final class WatchModel: ObservableObject {
         guard active, let index = columnIndex(id: columnID) else { return nil }
         if inReader, let toReader = onOpenInReader { used(columnID: columnID); toReader(session, message); return nil }
         return open(session: session, from: index, message: message)
+    }
+
+    /// A pin of another conversation was tapped in a column's Pins panel (ROADMAP N140). It goes where a link to that session and turn goes, so the
+    /// column that holds the panel keeps its conversation; the column that takes it shows its hidden parts when the pinned one is hidden.
+    /// false when the session could not be opened.
+    @discardableResult
+    func pinClicked(columnID: Int, session: String, turn: String, hidden: Bool) -> Bool {
+        // A column can hold an id its conversation had before a /clear, and a pin is opened by the newest one. Ask by the column's own id, so it is that column that goes there.
+        let held = layout.slots.compactMap { $0 }.first { (panes[$0.id] as? NativeColumnPane)?.model.entry?.matches(session: session) == true }?.session
+        guard let placement = sessionLinkClicked(columnID: columnID, session: held ?? session, message: turn, inReader: false) else { return false }
+        if hidden, let id = layout.slots[placement.column]?.id, let pane = panes[id] as? NativeColumnPane, !pane.model.marks.showHidden {
+            pane.model.marks.setShowHidden(true)
+            // A column that already showed the conversation went to the turn with its hidden parts left out, and showing them holds the line above the turn: go there again.
+            if case .alreadyOpen = placement { pane.model.go(to: turn) }
+        }
+        return true
     }
 
     /// The person used the column (the page reported a click, scroll, key or focus).

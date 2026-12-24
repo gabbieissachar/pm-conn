@@ -19,7 +19,7 @@ public struct HeaderPillState: Equatable, Sendable {
     public var wakesShown = false
     /// The conversation has tasks, so By task is offered (it opens the web page).
     public var hasTasks = false
-    /// The reader has the marks (a Watch column has none).
+    /// The reader has the marks (`ReaderModel`'s `withMarks`).
     public var marks = false
     public var pins = 0
     public var queued = 0

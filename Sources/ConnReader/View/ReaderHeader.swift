@@ -1,7 +1,7 @@
 // The reader's header (parity slice Q4, decision E14; the picker, star and jumps are slice C2's, ROADMAP N133): the page's header, open or folded.
 //   Folded: the picker, the star and the live badge (slice Q1), the Tasks and Queue icons, find and the chevron; under them your previous message, your next, the next ask, the icons
 //   for the files, the answer sheet and the marks, then Follow. Above 640 pt the two are one line, with the Synced line under it.
-//   A Watch column has the title in the picker's place, keeps the Tasks icon with the others, and has no Queue icon (it has no marks) and no Follow.
+//   A Watch column has the title in the picker's place, keeps the Tasks and Queue icons with the others, and has no Follow.
 //   Open: the title row, then `ReaderHeaderOpen.swift` (the Synced line, the tabs, the pills, the origin and count lines).
 // Open above 440 pt and folded at or below it, until the chevron is pressed; the choice then wins. `ReaderView.swift`'s bottom half belongs to the message
 // bar's slice, so the two never meet. Foundation and SwiftUI: macOS and iOS.

@@ -129,6 +129,14 @@ public enum ParityWords {
         ParityWord("exchangeNode.wake-up.2", text: "Wake-up \u{B7} \(hole)", order: 2, in: ["Text/TurnText+Q6.swift"]),
         ParityWord("paintHitList.conversation", text: "Conversation", in: ["View/ReaderModel+Search.swift"]),
         ParityWord("search.escape", text: "Escape", key: "Escape", in: ["View/SearchPanel.swift"]),
+        // The reply's Sheet button, its panel and "Comment on this" (slice Q9 tasks 1 and 2). The panel's first line is put together at run time, so it is read
+        // from `SheetFix.line` below.
+        ParityWord("sheetFixControl.sheet", text: "Sheet", title: "This reply's answer sheet: mark it wrong, or draw it again | This reply has no answer sheet: mark it as one that should have it, or draw it again", in: ["Text/SheetFix.swift"]),
+        ParityWord("paintSheetFix.clear-mark", text: "Clear mark", title: "Take the mark off this reply", order: 1, in: ["Text/SheetFix.swift"]),
+        ParityWord("paintSheetFix.mark-this-sheet-is-wrong", text: "Mark: this sheet is wrong | Mark: this should be a sheet", title: "Keep this reply for the sheet finder's tests (reader.py sheet-flags)", order: 2, in: ["Text/SheetFix.swift"]),
+        ParityWord("paintSheetFix.re-render", text: "Re-render", title: "Build the pages again now, with the sheet finder as it is on disk", order: 3, in: ["Text/SheetFix.swift"]),
+        ParityWord("paintSheetFix.a-marked-reply-is-kept-for-the-finder-s-tests-re", text: "A marked reply is kept for the finder's tests: reader.py sheet-flags lists them and prints a reply's shape with its words masked.", order: 5, in: ["Text/SheetFix.swift"]),
+        ParityWord("overlay.comment-on-this", text: "Comment on this", title: "Comment on this (\(hole))", in: ["Text/CommentRules.swift"]),
     ]
 
     /// The message bar, its batch and its sent messages.
@@ -232,6 +240,14 @@ public enum ParityWords {
         var out: [ParityWord] = []
         // The sheet button of a reply: both labels (`TurnButton.sheetEntries`, the reply's "Answer sheet" and the settled "Answered ... open the answer sheet").
         out.append(ParityWord("replyCard.answered-open-the-answer-sheet", text: TurnButton.sheetEntries.map { $0.label([]) }.joined(separator: " | ")))
+        // The Sheet panel's first line, in each of its forms: not marked, or marked as either kind, with and without a sheet.
+        var lines: [String] = []
+        for kind in [nil, "wrong", "missing"] {
+            for questions in [hole, nil] {
+                lines.append(SheetFix.line(questions: questions, flag: kind.map { (kind: $0, when: hole) }))
+            }
+        }
+        out.append(ParityWord("paintSheetFix.marked-as-a-wrong-sheet-it-has-an-answer-sheet-w", text: lines.joined(separator: " | "), order: 4))
         // Copy on select: the pill's label and the tooltip of each state (`HeaderRules.pills`). A reader that stops drawing the pill drops the entry.
         func pill(_ on: Bool) -> HeaderPill? {
             var state = HeaderPillState()
@@ -338,6 +354,10 @@ public enum ParityWords {
             if let undo = PermissionRules.card(ask, waiting).buttons.first(where: { $0.kind == "undo" }) {
                 out.append(ParityWord("askCard.undo", text: forms([undo.label]), title: undo.help, key: hint(undo.help)))
             }
+        }
+        // Cmd+Enter with a selected passage is "Comment on this" (slice Q9). A rule that stops taking Return (key code 36) with Cmd drops the entry.
+        if CommentRules.isCommentKey(code: 36, command: true, control: false, shift: false, option: false, isRepeat: false) {
+            out.append(ParityWord("pressed.cmd+enter", text: "Cmd+Enter", key: "Cmd+Enter"))
         }
         return out
     }()

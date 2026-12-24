@@ -66,7 +66,7 @@ enum EnterChoiceCheck {
         }
         defer { if shooting { model.openAsks.clearRead() } }
         let pane = "w93:p1", ref = AgentRef.local("w93:p1")
-        _ = fake(model, "fake.add_pane", ["pane_id": pane, "label": "research-merge", "state": "blocked", "agent": "claude", "workspace_id": "ws-w93"])
+        _ = fake(model, "fake.add_pane", ["pane_id": pane, "label": "research-notes", "state": "blocked", "agent": "claude", "workspace_id": "ws-w93"])
         func draw(_ lines: [String]) { _ = fake(model, "fake.set_screen", ["pane_id": pane, "lines": lines]) }
         func agent() -> Agent? { model.snapshot.agent(ref) }
         func words() -> String? { agent().flatMap { model.enterChoice(for: $0) }?.words }

@@ -1,5 +1,5 @@
-// How the native reader writes through the reader's own POST routes (pins, stars, hidden turns, the read-later queue, task marks, photos and
-// sends), the way the reader's page does (ROADMAP N132; the owner's answer O1: allowed, behind a setting that is off by default). One client
+// How the native reader writes through the reader's own POST routes (pins, stars, hidden turns, the read-later queue, task marks, photos,
+// sends, sheet marks and Re-render), the way the reader's page does (ROADMAP N132; the owner's answer O1: allowed, behind a setting, on by default since E13). One client
 // holds the reader's guard rules so no feature builds its own POST: the page token in `x-transcript-reader-token`, an `Origin` equal to the
 // served origin (the guard refuses a POST with none, and URLSession sends none), `Content-Type: application/json`, a body of at most the
 // route's cap, loopback only, no redirects. A POST is sent again only after the guard refused it (HTTP 403 and a new token): the guard

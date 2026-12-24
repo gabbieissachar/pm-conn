@@ -433,6 +433,13 @@ final class ReaderLinkDelegate: NSObject, UITextViewDelegate, UIGestureRecognize
         return UIAction { [weak controller] _ in MainActor.assumeIsolated { _ = controller?.activate(url, at: at) } }
     }
 
+    /// A passage selected in a reply: "Comment on this" leads the selection's menu (slice Q9, the page's button on a touch screen).
+    func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        guard MainActor.assumeIsolated({ controller?.commentTurn(range) != nil }) else { return nil }
+        let comment = UIAction(title: CommentRules.label) { [weak controller] _ in MainActor.assumeIsolated { _ = controller?.commentOnSelection() } }
+        return UIMenu(children: [comment] + suggestedActions)
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         onButton = controller?.button(at: touch.location(in: gestureRecognizer.view)) != nil
         return onButton

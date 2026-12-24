@@ -95,6 +95,11 @@ import UIKit
         }
     }
 
+    /// The pointer is on "Comment on this" (slice Q9): a waiting copy waits; leaving starts its wait again; commenting drops it.
+    func hold() { wait?.hold() }
+    func release() { wait?.release() }
+    func cancelWaiting() { wait?.cancel() }
+
     /// For a check: whether a copy is waiting.
     public var isWaiting: Bool { wait?.pending ?? false }
 }
@@ -102,7 +107,7 @@ import UIKit
 extension ReaderController {
     /// A mouse selection ended. The Mac text view calls it once its own tracking of the drag is over; a check calls it after making a selection through
     /// `selectedRange`, which never calls it by itself.
-    public func mouseSelectionEnded() { onSelectionEnded?() }
+    public func mouseSelectionEnded() { onSelectionEnded?(); offerComment() }
 
     /// Where a copy on select writes: the text, as plain text, to the controller's pasteboard (the system's unless a check gave its own).
     func writeSelectionCopy(_ text: String) {

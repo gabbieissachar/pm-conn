@@ -213,7 +213,7 @@ import Foundation
 
     @Test func theStartOfTheLineEqualsWhatThePagesOwnPointerWritesForTheSameReply() throws {
         let cases = try JSONDecoder().decode(Parity.self, from: Data(SheetParityData.json.utf8)).pointers
-        #expect(cases.count >= 10)
+        #expect(cases.count >= 15)
         for c in cases {
             let got = BarPointer.reply(at: c.at, reply: c.reply, unheld: c.unheld, asks: c.asks, now: Date(timeIntervalSince1970: c.now), timeZone: Self.utc)
             #expect(got == c.text, "\(c.name)")

@@ -8,9 +8,6 @@ Conn is under the MIT licence (`LICENSE`). It uses this code of others, each und
 | [markdown-it](https://github.com/markdown-it/markdown-it) | `setup/transcript-reader/prototype/vendor/markdown-it.min.js` | 15.0.3 | MIT (`markdown-it.LICENSE` beside it) |
 | linkify-it, mdurl, uc.micro, punycode.js | Inside the markdown-it file | as bundled | MIT |
 | entities | Inside the markdown-it file | as bundled | BSD 2-Clause |
-| [highlight.js](https://highlightjs.org) | `setup/transcript-reader/prototype/vendor/highlight.min.js` | 11.12.0 | BSD 3-Clause (`highlight.LICENSE` beside it) |
-
-The organizer page (`apps/wip-herdr-workspace-organizer.html`) asks Google Fonts for a font when it is opened. No font file is in this repository.
 
 ## SwiftTerm
 

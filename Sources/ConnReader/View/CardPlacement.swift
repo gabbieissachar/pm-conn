@@ -74,6 +74,9 @@ extension ReaderController {
             }
         }
         canvas.pills = pills
+        #if os(macOS)
+        placeComment()  // Q9: "Comment on this" follows its selection
+        #endif
         Self.cardPlacements += 1
         Self.cardPlacementSeconds += ProcessInfo.processInfo.systemUptime - started
     }

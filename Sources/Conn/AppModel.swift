@@ -396,12 +396,12 @@ final class AppModel: ObservableObject {
         setUpSending()      // the remembered choices: a session of this Mac now, a machine behind a tunnel when its tunnel is up
         configureNativeReader()
         configurePlanUsage()
-        // A Watch column is a native pane when the setting is on: its own model on the Reader column's source (README "Watch view"). It has no marks
-        // yet (ROADMAP N140), so its turns carry no Pin, Hide or Queue and are kept in a folder of their own in the Reader column's build cache.
+        // A Watch column is a native pane when the setting is on: its own model on the Reader column's source (README "Watch view"), with the Reader
+        // column's build cache and marks (ROADMAP N140).
         watch.useNativeColumns = { [weak self] in self?.nativeReaderOn ?? false }
         watch.needsWebPage = { [weak self] session in self?.farSessions.conversation(session) != nil }
         watch.makeNativeModel = { [unowned self] in
-            let m = ReaderModel(source: self.nativeReader.source, cacheDir: self.nativeReader.cacheDir, withMarks: false)
+            let m = ReaderModel(source: self.nativeReader.source, cacheDir: self.nativeReader.cacheDir)
             m.onOpenFile = { [weak self] path in self?.openReaderFile(path) }
             m.showsMachineLines = false  // the title bar says them
             // The header (slice Q4): one chevron choice for every reader, and the same web pages behind the tabs. A column has no Follow.
@@ -420,6 +420,7 @@ final class AppModel: ObservableObject {
             // recording stand-in, a launch with writes off shows the disabled bar, and a draft is kept per conversation as in the Reader column.
             m.bar = self.columnMessageBar()
             self.configureColumnPermissions(m)  // Q11
+            self.configureColumnMarks(m)
             return m
         }
         // The original reply an answer sheet hands over opens in a panel that floats over the whole window, not inside the column's web view.

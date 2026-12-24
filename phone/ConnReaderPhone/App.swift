@@ -76,6 +76,7 @@ struct ConnReaderPhoneApp: App {
         reader.onWritesChanged = { defaults.set($0, forKey: Self.writesKey) }
         // The marks (C3) are kept in memory, seeded on the made-up marks conversation: the phone app never reaches a reader.
         reader.marks.backend = FakeReaderData.marksSeeded()
+        reader.sheetFix.backend = FixtureSheetFlags()  // Q9: the Sheet button's marks, in memory too
         // A click on a session named in a reply shows that conversation here: the app's one reader (slice C5).
         reader.onOpenSession = { [weak reader] id in reader?.show(session: id) }
         // The message bar sends to a stand-in that sends nothing: this app talks to no server and no pane (slice D1).
@@ -311,15 +312,23 @@ struct ConnReaderPhoneApp: App {
         c.settle(); await wait(0.5)
         report("a new turn at the end is followed", r.turnCount == store.turns + 2 && c.visibleTurns()?.contains(store.turns + 1) == true,
                "visible=\(c.visibleTurns().map { "\($0.lowerBound)...\($0.upperBound)" } ?? "none") poll+apply+follow=\(ms(applied))")
+        // The follow above is read by character places; this reads what is drawn, so a window left below the last line (blank) fails.
+        let end = c.endInWindow
+        report("after the follow the last line of the text is in the window", end.map { $0 > 0 && $0 <= c.viewportHeight + 1 } == true,
+               "end=\(end.map { "\(Int($0))" } ?? "not drawn") window=\(Int(c.viewportHeight)) scroll=\(Int(c.scrollY)) document=\(Int(c.documentHeight)) pt")
         shot("phone-long-end")
 
         // Right after a follow, TextKit still holds older places above the window. A fold opened on the newest reply read its place from them and threw the window two turns up.
+        // The line at the window's top is read, not where the newest turn starts: that can be above the window, in text never laid out, where its place is only a guess.
         let newest = c.turnCount - 1, uid = c.uids[newest]
-        let before = c.turnTop(uid: uid) ?? .nan, short = c.turnText(uid).count
+        let line = c.offset(atY: c.scrollY + 1) ?? 0, short = c.turnText(uid).count
+        let before = c.y(ofOffset: line) - c.scrollY
         r.toggle("reply", atTurn: newest); c.settle(); await wait(0.5)
-        let after = c.turnTop(uid: uid) ?? .nan, opened = c.turnText(uid).count > short
-        report("a fold opened on the newest reply after a follow stays where it is", opened && !c.followsEnd && abs(after - before) < 1 && c.visibleTurns()?.contains(newest) == true,
-               "opened=\(opened) following=\(c.followsEnd) top \(Int(before)) to \(Int(after)) pt visible=\(c.visibleTurns().map { "\($0.lowerBound)...\($0.upperBound)" } ?? "none")")
+        let still = c.offset(atY: c.scrollY + 1) == line
+        let after = c.y(ofOffset: line) - c.scrollY, opened = c.turnText(uid).count > short
+        report("a fold opened on the newest reply after a follow stays where it is", opened && !c.followsEnd && still && abs(after - before) < 1 && c.visibleTurns()?.contains(newest) == true,
+               "opened=\(opened) following=\(c.followsEnd) topLineStill=\(still) at \(Int(before)) to \(Int(after)) pt visible=\(c.visibleTurns().map { "\($0.lowerBound)...\($0.upperBound)" } ?? "none") scroll=\(Int(c.scrollY)) document=\(Int(c.documentHeight))")
+        shot("phone-long-fold")
         r.toggle("reply", atTurn: newest); c.settle(); await wait(0.5)
     }
 }

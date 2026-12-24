@@ -40,7 +40,8 @@ enum NativeReaderWatchCheck {
         setvbuf(stdout, nil, _IOLBF, 0)
         let watch = model.watch
         let saved = (on: model.nativeReaderOn, watchOn: model.watchOn, mode: model.mode, web: model.showWeb, tab: model.webTab, count: watch.count,
-                     use: watch.useNativeColumns, make: watch.makeNativeModel, ask: watch.openAskTurnID, state: watch.stateOf, appearance: model.appearance)
+                     use: watch.useNativeColumns, make: watch.makeNativeModel, ask: watch.openAskTurnID, state: watch.stateOf, appearance: model.appearance,
+                     marks: model.nativeReader.marks.backend, writes: model.nativeReader.marks.writesEnabled)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("conn-native-reader-watch-check-\(getpid())")
         let cache = FileManager.default.temporaryDirectory.appendingPathComponent("conn-native-reader-watch-cache-\(getpid())")
         let longTurns = Int(ProcessInfo.processInfo.environment["CONN_NATIVE_READER_CHECK_TURNS"] ?? "") ?? 3009
@@ -51,7 +52,8 @@ enum NativeReaderWatchCheck {
                 var ex = FakeReaderData.exchanges(id: sid(n), turns: 200 + (n == 1 ? liveExtra : 0), seed: UInt64(20 + n))
                 // The first column's turn 150 names two other sessions by their pane labels (slice C5's links): one that no column shows yet and one that a column shows.
                 if n == 1 { ex[linkTurn]["reply"] = "Next the worker in \(label(5)) takes it, and \(label(2)) already has the other half."; ex[linkTurn]["reply_words"] = 14 }
-                list.append(.init(id: sid(n), pane: label(n), exchanges: ex))
+                // The third conversation was cleared once: the index knows its earlier id too (step 9 opens a column on it).
+                list.append(.init(id: sid(n), pane: label(n), exchanges: ex, entryFields: n == 3 ? ["ids": [sid(53), sid(n)]] : [:]))
             }
             list.append(.init(id: sid(5), pane: label(5), exchanges: FakeReaderData.exchanges(id: sid(5), turns: 50, seed: 25)))
             return list
@@ -61,8 +63,9 @@ enum NativeReaderWatchCheck {
         var pollSeconds = 0.3
         watch.useNativeColumns = { true }
         watch.makeNativeModel = {
-            let m = ReaderModel(source: source, cacheDir: cache, withMarks: false)
+            let m = ReaderModel(source: source, cacheDir: cache)
             m.pollInterval = pollSeconds
+            model.configureColumnMarks(m)  // as the app's column: the Reader column's marks
             // The app's own column bar (its sender is the launch's recording stand-in), with a short hold and drafts kept in memory.
             m.bar = model.columnMessageBar(drafts: DraftStore(storage: MemoryDraftStorage()))
             m.bar?.holdSeconds = 0.3
@@ -100,6 +103,7 @@ enum NativeReaderWatchCheck {
         defer {
             watch.useNativeColumns = saved.use; watch.makeNativeModel = saved.make; watch.openAskTurnID = saved.ask; watch.stateOf = saved.state
             model.nativeReaderOn = saved.on; model.appearance = saved.appearance
+            model.nativeReader.marks.backend = saved.marks; model.nativeReader.marks.writesEnabled = saved.writes
             model.watchOn = saved.watchOn; model.mode = saved.mode; model.showWeb = saved.web; model.webTab = saved.tab
             watch.emptyColumns(); model.setWatchCount(saved.count)
         }
@@ -346,7 +350,117 @@ enum NativeReaderWatchCheck {
         report("native Watch: a closed column's link opens nothing", closed?.released == true && closed?.onSessionLink == nil && nothing == nil && watch.layout.sessions == after, "released=\(String(describing: closed?.released)) placement=\(String(describing: nothing))")
         _ = await columns(4)
 
-        // 9. The cost. Index reads: every visible column's model looks at the index at the default interval.
+        // 9. The marks in a column (ROADMAP N140): each column follows the Reader column's marks, here on a stand-in store of this step's own, which
+        // holds a pin in the first column's conversation and a pin of a hidden message in one no column shows.
+        func turn(_ n: Int, _ t: Int) -> String { FakeReaderData.uid(sid(n), t) }
+        let farPin = Mark(key: MarksStore.key(turn(5, 20), .message), conv: sid(5), at: 2, stamp: 2)
+        let nearPin = Mark(key: MarksStore.key(turn(3, 40), .reply), conv: sid(3), at: 3, stamp: 3)
+        var hiddenMarks = [Mark(key: MarksStore.key(turn(5, 20), .message), conv: sid(5), at: 2, stamp: 2)]
+        for n in [39, 40] {  // two neighbouring turns of the third conversation, both parts: showing them makes the one above the pinned one grow
+            for part in [MarkPart.message, MarkPart.reply] { hiddenMarks.append(Mark(key: MarksStore.key(turn(3, n), part), conv: sid(3), at: 3, stamp: 3)) }
+        }
+        // The queued reply is queued now: the store, as the reader's, drops one that has waited 14 days.
+        let queuedNow = Date().timeIntervalSince1970 * 1000
+        let store = FixtureMarks(pins: [Mark(key: MarksStore.key(turn(1, 190), .reply), conv: sid(1), at: 1, stamp: 1), farPin, nearPin], hidden: hiddenMarks,
+                                 queues: [QueueEntry(conv: sid(4), items: [QueueItem(key: MarksStore.key(turn(4, 30), .reply), at: 4, queued: queuedNow)])])
+        watch.emptyColumns(); model.watchOn = false; await wait(0.3)
+        model.appearance = .light  // so that the pictures named light are light on a Mac set to dark too
+        model.nativeReader.marks.backend = store
+        model.nativeReader.marks.writesEnabled = true
+        _ = await columns(4)
+        func marks(_ i: Int) -> MarksModel? { native(i)?.model.marks }
+        func pinWrites() async -> Int { await store.writes[.pin] ?? 0 }
+        func buttons(_ i: Int, _ uid: String) -> Bool {
+            ["pin&v=in", "hide&v=in", "pin&v=reply", "hide&v=reply", "queue&v=reply"].allSatisfy { native(i)?.model.controller.offset(ofLink: "conn-reader:turn?a=\($0)", inTurn: uid) != nil }
+        }
+        _ = await until(15) { (0..<4).allSatisfy { marks($0)?.loaded == true } }
+        let pills = native(0).map { HeaderRules.pills($0.model.headerPillState).map(\.kind) } ?? []
+        report("native Watch: each column's turns carry Pin, Hide and Queue and its header the Pins and Queue pills, from the Reader column's marks",
+               (0..<4).allSatisfy { buttons($0, turn($0 + 1, 199)) && marks($0)?.loaded == true && marks($0)?.canWrite == true } && marks(0)?.pinsHere.count == 1
+                 && pills.contains(.pins) && pills.contains(.queue),
+               "buttons=\((0..<4).map { buttons($0, turn($0 + 1, 199)) }) pins=\(marks(0)?.pinsHere.count ?? -1) pills=\(pills.map { "\($0)" })")
+        func click(_ i: Int, _ link: String, _ uid: String) -> Bool {
+            guard let c = native(i)?.model.controller, let at = c.offset(ofLink: link, inTurn: uid) else { return false }
+            return c.activate(link: link, atOffset: at)
+        }
+        let pinReply = "conn-reader:turn?a=pin&v=reply"
+        native(1)?.model.controller.scrollToTurn(uid: turn(2, 198)); native(1)?.model.controller.settle(); await wait(0.3)
+        let pinned = click(1, pinReply, turn(2, 198))
+        _ = await until(5) { marks(1)?.pinsHere.count == 1 }
+        await wait(0.3)
+        let written = await pinWrites()
+        report("native Watch: a pin made in a column reaches the store and the column shows it", pinned && written == 1 && marks(1)?.pinsHere.count == 1
+                 && native(1)?.model.openKeys(of: turn(2, 198)) == ["pinned:reply"], "clicked=\(pinned) writes=\(written) pins=\(marks(1)?.pinsHere.count ?? -1)")
+        await shot("native-watch-4-marks-light.png")
+        // The Reader column's writes switch holds for every column.
+        model.nativeReader.marks.writesEnabled = false
+        await wait(0.2)
+        let offClick = click(1, pinReply, turn(2, 198))
+        await wait(0.5)
+        let offWrites = await pinWrites()
+        let offSaid = marks(1)?.notice?.text == MarksModel.writesOffText && (0..<4).allSatisfy { marks($0)?.canWrite == false }
+        model.nativeReader.marks.writesEnabled = true
+        await wait(0.2)
+        report("native Watch: with writes turned off a column's button says why and sends nothing, and turned on again it can write",
+               offClick && offSaid && offWrites == 1 && (0..<4).allSatisfy { marks($0)?.canWrite == true }, "clicked=\(offClick) said=\(offSaid) writes=\(offWrites)")
+        marks(1)?.dismissNotice()
+        // The panel in a narrow column (four in a window that makes them their least width), in both appearances.
+        window?.setContentSize(NSSize(width: (model.sidebarVisible ? 251 : 0) + 1050, height: sizeBefore?.height ?? 800))
+        await wait(0.8)
+        marks(0)?.pinsOfEveryConversation = true
+        marks(0)?.togglePanel(.pins)
+        await wait(0.5); await shot("native-watch-4-pins-panel-light.png")
+        model.appearance = .dark; await wait(0.6); await shot("native-watch-4-pins-panel-dark.png")
+        model.appearance = .light; await wait(0.4)
+        // A column that is hidden closes its panel: the cover would sit over it with the keys still on it.
+        _ = watch.toggleHidden(column: 0); await wait(0.3)
+        let closedByHide = marks(0)?.panel == nil
+        _ = watch.toggleHidden(column: 0); await wait(0.3)
+        report("native Watch: hiding a column closes its Pins panel", closedByHide, "panel=\(String(describing: marks(0)?.panel))")
+        // A pin of another conversation goes by the column rule, as a link does: the column it was tapped in keeps its conversation and its bar.
+        for i in [1, 2, 3, 0] { use(i); await wait(0.05) }
+        marks(0)?.togglePanel(.pins)
+        let panesBefore = (0..<4).map { native($0) }
+        marks(0)?.open(farPin)
+        _ = await until(20) { native(1)?.model.session == sid(5) && native(1)?.model.phase == .ready && native(1)?.model.whole == true && marks(1)?.loaded == true }
+        await wait(0.5); native(1)?.model.controller.settle(); await wait(0.3)
+        let farTop = native(1)?.model.controller.turnTop(uid: turn(5, 20))
+        let farText = TurnTextMaker.plain(native(1)?.model.controller.turnText(turn(5, 20)) ?? "")
+        let stayed = native(0)?.model.session == sid(1) && native(0)?.model.bar?.conversation == sid(1) && marks(0)?.showHidden == false && marks(0)?.panel == nil
+        let opened = native(1)?.model.session == sid(5) && (0..<4).allSatisfy { native($0) === panesBefore[$0] }
+        let landed = marks(1)?.showHidden == true && farTop.map { abs($0) < 40 } == true && farText.contains("Show again")
+        report("native Watch: a pin of another conversation opens it in another column at that turn, with its hidden part shown, and the column it was tapped in stays",
+               stayed && opened && landed,
+               "sessions=\((0..<4).map { String(native($0)?.shownSession?.suffix(3) ?? "-") }) top=\(farTop.map { String(format: "%.0f", $0) } ?? "nil") showHidden=\(marks(1)?.showHidden == true)")
+        await shot("native-watch-4-pin-elsewhere-light.png")
+        if let size = sizeBefore { window?.setContentSize(size) }
+        await wait(0.5)
+        // A pin of a conversation a column already shows, here under the earlier id: that column goes to the turn, the hidden turn above it shown too.
+        let earlier = sid(53)
+        _ = watch.apply(WatchSetup(columns: [sid(1), sid(2), earlier, sid(4)]))
+        _ = await until(30) { allReady(4) && (0..<4).allSatisfy { marks($0)?.loaded == true } }
+        let panesNow = (0..<4).map { native($0) }
+        marks(0)?.togglePanel(.pins)
+        marks(0)?.open(nearPin)
+        _ = await until(10) { marks(2)?.showHidden == true }
+        await wait(0.8); native(2)?.model.controller.settle(); await wait(0.3)
+        let nearTop = native(2)?.model.controller.turnTop(uid: turn(3, 40))
+        let sameColumns = native(2)?.model.session == earlier && (0..<4).allSatisfy { native($0) === panesNow[$0] }
+        let there = marks(2)?.showHidden == true && nearTop.map { abs($0) < 40 } == true
+        report("native Watch: a pin of a conversation a column already shows, under an id it had before a /clear, takes that column to the turn with the hidden parts shown",
+               sameColumns && there,
+               "sessions=\((0..<4).map { String(native($0)?.shownSession?.suffix(3) ?? "-") }) top=\(nearTop.map { String(format: "%.0f", $0) } ?? "nil") showHidden=\(marks(2)?.showHidden == true)")
+        // The page's `q` in a column goes to its next queued reply.
+        if let tv = native(3)?.model.controller.hostedTextView, let win = tv.window,
+           let q = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+                                    characters: "q", charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12) { tv.keyDown(with: q) }
+        await wait(0.8); native(3)?.model.controller.settle(); await wait(0.3)
+        let queuedTop = native(3)?.model.controller.turnTop(uid: turn(4, 30))
+        report("native Watch: q in a column goes to its next queued reply", queuedTop.map { abs($0) < 1500 } == true, "top=\(queuedTop.map { String(format: "%.0f", $0) } ?? "nil")")
+
+        model.appearance = saved.appearance
+
+        // 10. The cost. Index reads: every visible column's model looks at the index at the default interval.
         pollSeconds = 2
         watch.emptyColumns(); model.watchOn = false; await wait(0.5)
         let appBase = NativeReaderCheck.footprintMB()

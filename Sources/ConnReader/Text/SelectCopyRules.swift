@@ -53,6 +53,7 @@ enum SelectCopyRules {
         private var job: Job?
         private var timer: TimerID?
         private var due = 0.0
+        private var held = false
 
         init(delay: Double = 0.8,
              setTimer: @escaping @MainActor (Double, @escaping @MainActor () -> Void) -> TimerID = RealTimers.set,
@@ -71,12 +72,16 @@ enum SelectCopyRules {
 
         /// Waits `delay`, then runs `next`: any job waiting is replaced.
         func arm(_ next: Job) {
-            stop(); job = next
+            stop(); job = next; held = false
             due = now() + delay
             timer = setTimer(delay) { [weak self] in self?.fire() }
         }
         /// Drops the job. true when there was one.
         @discardableResult func cancel() -> Bool { let had = job != nil; stop(); job = nil; return had }
+        /// Stops the clock and keeps the job (the page's `hold`). true when there was one.
+        @discardableResult func hold() -> Bool { guard job != nil else { return false }; stop(); held = true; return true }
+        /// Starts a held job's wait again, from the whole delay (the page's `release`). true when one was held.
+        @discardableResult func release() -> Bool { guard held, let next = job else { return false }; arm(next); return true }
         /// Runs the job now. true when there was one.
         @discardableResult func flush() -> Bool { guard job != nil else { return false }; stop(); fire(); return true }
         var pending: Bool { job != nil }

@@ -1,6 +1,6 @@
 # Parity exceptions
 
-Every control of the web page that the native reader does not have, or words differently. `tools/parity-manifest.js` lists the controls. One line for each, inside the fence:
+Every control of the web page that the native reader does not have, or words differently. The controls are in `Tests/ConnReaderTests/ParityManifestData.swift`; the page itself is not in this repository. One line for each, inside the fence:
 
 `<manifest id> | pending <slice> | <row> | <note>` or `<manifest id> | decided <decision> | <row> | <note>`
 
@@ -14,7 +14,6 @@ header.transcript-reader | pending Q4 | 1 | native has no "Transcript reader" ti
 header.prototype | pending Q4 | 1 | native has no "prototype" tag
 overlay.tasks-of-this-turn | pending T | 35 | task chips, the turn menu and folded task rows are slice T (waiting for the owner's call O3)
 header.crumb | pending Q4 | 43 | the folded native header has no line that says where you are
-overlay.comment-on-this | pending Q9 | 53 | Q9 tasks 1 and 2, not on main yet
 header.document | pending Q10 | 57 | native has no "Document" accessibility label
 dock.keep | pending D2 | 22 | the batch's Keep, not the command's: native has the word, not the tooltip "Keep the batch"
 header.star-this-session | pending Q1 | 3 | native has the page's tooltip but no accessibility label "Star this session"; this control is icon only, so the label is compared
@@ -57,12 +56,6 @@ linkKeyRefs.open-the-reply-that-asked | pending unowned | 12 | native has the pa
 fileRefLink.open-on-in-the-documents-view | pending Q10 | 57 | native has no such tooltip
 verdictChip.asked | pending Q3 | 7 | native has the words, not this tooltip
 verdictChip.answered-in-chat | pending Q3 | 7 | native has the words, not this tooltip
-paintSheetFix.clear-mark | pending Q9 | 52 | Q9 tasks 1 and 2, not on main yet
-paintSheetFix.mark-this-sheet-is-wrong | pending Q9 | 52 | Q9 tasks 1 and 2, not on main yet
-paintSheetFix.re-render | pending Q9 | 52 | Q9 tasks 1 and 2, not on main yet
-paintSheetFix.a-marked-reply-is-kept-for-the-finder-s-tests-re | pending Q9 | 52 | Q9 tasks 1 and 2, not on main yet
-paintSheetFix.marked-as-a-wrong-sheet-it-has-an-answer-sheet-w | pending Q9 | 52 | Q9 tasks 1 and 2, not on main yet
-sheetFixControl.sheet | pending Q9 | 52 | Q9 tasks 1 and 2, not on main yet
 typedChip.typed-ask | pending Q3 | 7 | native has the words, not this tooltip
 replyCard.reminds-you-of-open-items | pending Q3 | 7 | native chip reads "Reminds you of open items" (capital R)
 replyCard.reply | pending Q3 | 8 | native has the words, not this tooltip
@@ -249,7 +242,6 @@ askPassphrase.enter | pending unowned | - | the hosted phone copy only; no slice
 codeBox.copy | pending Q8 | 10 | a code box's Copy has no tooltip
 tile.close | pending D2 | 22 | a photo in the bar: native draws a symbol, not "✕"
 paintStrip.b | pending D2 | 22 | a photo in the bar: the view puts the tooltip together
-pressed.cmd+enter | pending Q9 | 53 | Q9 tasks 1 and 2, not on main yet
 dialogCard.plan-from-claude | pending unowned | - | added to the page by the phone answering work (PR 95): the card for a question or a plan from Claude; no slice or decision names it
 dialogCard.needs-you | pending unowned | - | added to the page by the phone answering work (PR 95): the card for a question or a plan from Claude; no slice or decision names it
 dialogCard.this-ask-is-on-the-answer-is-sent-there | pending unowned | - | added to the page by the phone answering work (PR 95): the card for a question or a plan from Claude; no slice or decision names it

@@ -186,7 +186,7 @@ extension ReaderModel {
     /// The header's "Answer sheet": the conversation's newest sheet, over the text. A step's sheet and a marks panel give way.
     public func openNewestAnswerSheet() {
         guard phase == .ready, hasAnswerSheet else { return }
-        closeStep(); marks.closePanel()
+        closeStep(); marks.closePanel(); sheetFix.closePanel()
         answerSheet.openNewest()
     }
 
@@ -211,7 +211,7 @@ extension ReaderModel {
         guard canOpen(tab: tab) else { return }
         switch tab {
         case .conversation:
-            closeStep(); marks.closePanel()
+            closeStep(); marks.closePanel(); sheetFix.closePanel()
             answerSheet.close()
             closeDocuments()
         case .documents:

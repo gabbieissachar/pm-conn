@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import SwiftUI
 @testable import ConnReader
 
 /// A backend that wraps the stand-in and lets a test change what a read or a write does.
@@ -452,6 +453,126 @@ final class MarksProbe: MarksBackend, @unchecked Sendable {
         let screenWithout = try await opened(source, cache: screen, withMarks: false)
         let screenWith = try await opened(source, cache: screen, withMarks: true)
         #expect(screenWithout.built == 0 && screenWithout.cached == 6 && screenWith.built == 6, "\(screenWithout) \(screenWith)")
+    }
+
+    // MARK: A reader that follows another's marks (a Watch column, ROADMAP N140)
+
+    /// A second reader on the same made-up conversation, its marks joined to the first's.
+    func column(following r: (model: ReaderModel, marks: MarksModel, probe: MarksProbe, fixture: FixtureMarks), writer: @escaping () -> ReaderWriter? = { nil }) async throws -> ReaderModel {
+        let m = ReaderModel(source: r.model.source, cacheDir: nil)
+        m.marks.follow(r.marks, writer: writer)
+        #if os(macOS)
+        m.controller.container.frame = CGRect(x: 0, y: 0, width: 320, height: 700)
+        #endif
+        m.show(session: Self.conv)
+        try await until { m.phase == .ready && m.whole }
+        return m
+    }
+
+    @Test func aFollowingReaderSharesTheStoreAndTheWritesSwitch() async throws {
+        let r = try await rig()
+        let c = try await column(following: r)
+        try await until { c.marks.loaded }
+        #expect(c.marks.canWrite)
+        await c.marks.toggle(.pin, uid: uid(3), part: .reply)
+        await r.marks.refresh()
+        #expect(r.marks.isPinnedHere(MarksStore.key(uid(3), .reply)), "the column's pin is in the first reader's store")
+        r.marks.writesEnabled = false
+        #expect(!c.marks.canWrite)
+        await c.marks.toggle(.pin, uid: uid(4), part: .reply)
+        let writes = await r.fixture.writes[.pin]
+        #expect(c.marks.notice?.text == MarksModel.writesOffText && writes == 1, "with writes off nothing is sent")
+        r.marks.writesEnabled = true
+        #expect(c.marks.canWrite)
+    }
+
+    @Test func aFollowingReaderWritesWithTheWriterItIsLentAtEachUse() async throws {
+        let r = try await rig()
+        r.marks.backend = nil  // the app's own routes: no stand-in, so a change needs a writer
+        final class Lent { var writer: ReaderWriter? }
+        let lent = Lent(), writer = FixtureReaderWriter()
+        let c = try await column(following: r) { lent.writer }
+        #expect(!c.marks.canWrite, "nothing to write with yet")
+        lent.writer = writer
+        #expect(c.marks.canWrite)
+        await c.marks.toggle(.pin, uid: uid(3), part: .reply)
+        let calls = await writer.calls.count
+        #expect(calls == 1, "the pin went through the lent writer")
+        lent.writer = nil
+        #expect(!c.marks.canWrite)
+    }
+
+    @Test func aPinOfAnotherConversationIsHandedOnWhereThereIsSomewhereToHandIt() async throws {
+        let other = "otherconv"
+        let far = Mark(key: MarksStore.key(FakeReaderData.uid(other, 1), .message), conv: other, at: 1, stamp: 2)
+        let r = try await rig(seeded: FixtureMarks(hidden: [far]), more: [.init(id: other, pane: "Other", exchanges: FakeReaderData.exchanges(id: other, turns: 4, seed: 6))])
+        var handed: [String] = []
+        r.marks.openElsewhere = { conv, uid, hidden in handed.append("\(conv) \(uid) \(hidden)"); return true }
+        r.marks.togglePanel(.pins)
+        r.marks.open(far)
+        #expect(handed == ["\(other) \(far.uid) true"])
+        #expect(r.model.session == Self.conv && !r.marks.showHidden && r.marks.panel == nil, "this reader keeps its conversation and its hidden parts")
+        r.marks.open(Mark(key: MarksStore.key(uid(2), .reply), conv: Self.conv, at: 1, stamp: 2))
+        #expect(handed.count == 1, "a pin of this conversation is gone to here")
+        r.marks.openElsewhere = { _, _, _ in false }
+        r.marks.open(far)
+        #expect(r.marks.notice?.text == "That conversation cannot be opened from here." && r.model.session == Self.conv)
+    }
+
+    #if os(macOS)
+    /// A Watch column is 300 pt at least and a panel stands 8 pt in from each side, so neither panel may need more than 284 pt.
+    @Test func thePanelsFitTheNarrowestColumn() async throws {
+        let r = try await rig()
+        await r.marks.toggle(.pin, uid: uid(3), part: .reply)
+        await r.marks.toggle(.queue, uid: uid(4), part: .reply)
+        let room = CGSize(width: 284, height: 684)
+        let pins = NSHostingController(rootView: PinsPanel(model: r.model, marks: r.marks)).sizeThatFits(in: room)
+        let queue = NSHostingController(rootView: QueuePanel(model: r.model, marks: r.marks)).sizeThatFits(in: room)
+        #expect(pins.width <= room.width && queue.width <= room.width, "pins need \(pins.width) pt, the queue \(queue.width) pt")
+        #expect(r.marks.pinsHere.count == 1 && r.marks.queueHere.count == 1, "both panels had something to list")
+    }
+    #endif
+
+    // MARK: A mark above the window (ROADMAP N180)
+
+    /// A mark made on another device and read in the poll can land far above what is being read. The text under the window's top line stays where it was.
+    @Test func marksFarAboveTheWindowLeaveTheTextUnderItsTopLineWhereItWas() async throws {
+        let r = try await rig(turns: 800)
+        let c = r.model.controller
+        var moves: [String] = []
+        for mid in [150, 400, 650] {
+            c.scrollToTurn(uid: uid(mid)); c.settle()  // the window starts just above the turn, in the text of the one before it
+            #expect(c.anchor()?.uid == uid(mid - 1), "the window's top line is in the turn before \(mid)")
+            func below() -> [CGFloat] { [mid, mid + 1].map { c.turnTop(uid: uid($0)) ?? .nan } }
+            /// Laying out the text can move it with no mark at all: it is measured only once it has stopped.
+            func settled() -> [CGFloat] {
+                var now = below()
+                for _ in 0..<5 {
+                    let was = now
+                    c.settle()
+                    now = below()
+                    if zip(was, now).allSatisfy({ abs($0 - $1) < 0.5 }) { break }
+                }
+                return now
+            }
+            _ = settled()
+            // Marks at the window and below it first, as in a conversation that has some already.
+            await r.marks.toggle(.pin, uid: uid(mid), part: .reply)
+            await r.marks.toggle(.hide, uid: uid(mid + 2), part: .message)
+            await r.marks.toggle(.queue, uid: uid(mid + 30), part: .reply)
+            c.settle()
+            try await Task.sleep(nanoseconds: 1_100_000_000)  // the put-back goes on for a second
+            let before = settled()
+            await r.marks.toggle(.pin, uid: uid(mid - 40), part: .reply)
+            await r.marks.toggle(.hide, uid: uid(mid - 2), part: .message)
+            c.settle()
+            try await Task.sleep(nanoseconds: 1_300_000_000)
+            c.settle()
+            let moved = zip(before, below()).map { abs($0 - $1) }.max() ?? .nan
+            if !(moved < 1.5) { moves.append("turn \(mid): \(moved) pt") }
+        }
+        #expect(moves.isEmpty, "the text under the window's top line moved: \(moves)")
+        #expect(r.marks.pinsHere.count == 6 && r.marks.hiddenHere.count == 6, "the marks were applied")
     }
 
     // MARK: The button in the text, the click and the polling

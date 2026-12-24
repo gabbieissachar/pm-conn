@@ -31,7 +31,7 @@ struct MarksCard<Content: View>: View {
             content()
         }
         #if os(macOS)
-        .frame(width: 360)
+        .frame(maxWidth: 360)  // narrower in a narrow Watch column (300 pt at least)
         .frame(maxHeight: 420)
         #else
         .frame(maxWidth: .infinity)
@@ -112,6 +112,7 @@ struct MarksOverlay: View {
                 }
                 .transition(.opacity)
             }
+            SheetFixPanel(model: model)  // Q9: the Sheet button's panel, in the same place
             if let n = marks.notice {
                 // The page's toast sits at the bottom, centred (`.undo-toast`); an error keeps the full-width card. Either is above the message bar, which is not part of this view.
                 VStack { Spacer(); HStack { Spacer(minLength: 0); MarksNoticeView(notice: n, marks: marks); Spacer(minLength: 0) }.padding(.horizontal, n.isError ? 12 : 16).padding(.bottom, n.isError ? 12 : 14) }

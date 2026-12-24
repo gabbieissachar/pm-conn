@@ -41,6 +41,24 @@ extension ReaderModel {
     /// Called from `setUpSlices()`.
     func registerBarActions() {
         register(turnAction: "reply") { [weak self] action in self?.reply(to: action) }
+        // Q9: "Comment on this" points the bar like Reply does, and holds or drops a copy on select that is waiting.
+        controller.comment.available = { [weak self] index in self?.canComment(onTurn: index) ?? false }
+        controller.comment.act = { [weak self] index, passage in self?.comment(onTurn: index, passage: passage) ?? false }
+        controller.comment.hover = { [weak self] on in if on { self?.copyOnSelect.hold() } else { self?.copyOnSelect.release() } }
+    }
+
+    /// A turn with no reply yet draws a reply card for its steps: there is nothing to reply to in it, and the page offers nothing there.
+    private func canComment(onTurn index: Int) -> Bool {
+        guard bar != nil, index >= 0, index < controller.uids.count, let t = turn(controller.uids[index]) else { return false }
+        return !t.reply.isEmpty
+    }
+
+    /// "Comment on this": a pointer to the reply with the selected passage. False when the bar refused it (a message is in its Undo window): a waiting
+    /// copy on select then goes ahead.
+    private func comment(onTurn index: Int, passage: String) -> Bool {
+        guard let bar, index < controller.uids.count, let t = turn(controller.uids[index]), bar.pointAtReply(turn: t, passage: passage) else { return false }
+        copyOnSelect.cancelWaiting()
+        return true
     }
 
     /// Reply: a pointer to the turn's reply on the bar. A passage selected anywhere inside that turn goes into the pointer (the page takes one

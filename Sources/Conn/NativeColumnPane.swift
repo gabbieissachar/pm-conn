@@ -13,6 +13,9 @@ final class NativeColumnPane: ObservableObject, WatchPane {
     var onUse: (() -> Void)?
     /// A link to another session in the column's text (slice C5's link, wired by slice E2): the session, no reply, and whether Cmd was held.
     var onSessionLink: ((String, String?, Bool) -> Void)?
+    /// A pin of another conversation was tapped in the column's Pins panel: the session, the turn and whether the pinned part is hidden. false when
+    /// no column could take it.
+    var onPinElsewhere: ((String, String, Bool) -> Bool)?
     private(set) var released = false
     /// How many times the column was put on its newest reply, and how many pages of it were shown (test hooks).
     private(set) var landings = 0
@@ -29,6 +32,7 @@ final class NativeColumnPane: ObservableObject, WatchPane {
         model.bar?.onUse = { [weak self] in self?.onUse?() }
         model.onOpenSession = { [weak self] id in self?.onSessionLink?(id, nil, false) }
         model.onOpenSessionInReader = { [weak self] id in self?.onSessionLink?(id, nil, true) }
+        model.marks.openElsewhere = { [weak self] id, turn, hidden in self?.onPinElsewhere?(id, turn, hidden) ?? false }
         model.show(session: session, message: message)
     }
 
@@ -43,7 +47,8 @@ final class NativeColumnPane: ObservableObject, WatchPane {
     func setContentHidden(_ on: Bool) {
         guard !released, contentHidden != on else { return }
         contentHidden = on
-        if on { model.resignTextFocus() }
+        // An open Pins, Queue or Sheet panel would sit under the cover with the keys still on it.
+        if on { model.resignTextFocus(); model.marks.closePanel(); model.sheetFix.closePanel() }
     }
 
     func landOnLastReply(session: String, then: @escaping () -> Void) { land(attempt: 0, then: then) }
@@ -66,6 +71,8 @@ final class NativeColumnPane: ObservableObject, WatchPane {
         released = true
         onUse = nil
         onSessionLink = nil
+        onPinElsewhere = nil
+        model.marks.openElsewhere = nil
         model.watchTextUse(nil)
         model.bar?.onUse = nil
         // A message typed here and still in its Undo window goes back to the box: the web column's page dies with its timer, so a closed column sends

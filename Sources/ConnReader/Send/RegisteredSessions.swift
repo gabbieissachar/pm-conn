@@ -1,4 +1,4 @@
-// The names for the @ list: the sessions registered with `fm-session register`, read from the reader's own route (`GET registered-sessions`, a read:
+// The names for the @ list: the registered sessions, fleet roles and live agent tabs, read from the reader's own route (`GET registered-sessions`, a read:
 // no write setting is needed, but the list is only offered where the bar can send). The answer is `{available, sessions[{name, harness, live,
 // pending}], reason?, reading?, loading?}`: `loading` means the reader has no list yet (it is waiting for fm-session) and `reading` that it is reading
 // newer names behind the one it gives. Names are held in memory only, never stored and never shown anywhere but the list. Foundation only.

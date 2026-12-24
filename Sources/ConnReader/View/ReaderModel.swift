@@ -77,8 +77,9 @@ public struct WritesKit {
     /// Where the built turns are kept. A reader without the marks keeps them in a folder of its own in the one it was given: its turns have no mark
     /// buttons, so they are not the turns of a reader with the marks.
     public let cacheDir: URL?
-    /// The buttons each turn's text carries: every slice's, less the marks' in a reader without them.
-    let buttons: [TurnButton]
+    /// The buttons each turn's text carries: every slice's, less the marks' in a reader without them, and less Sheet for another machine's conversation
+    /// (the page's rule: a mark is kept here and Re-render builds this machine's pages only).
+    var buttons: [TurnButton] { ReaderModel.turnButtons(withMarks: withMarks, far: entry?.machine != nil) }
     private let withMarks: Bool
     public var pollInterval: Double = 2
     /// How many of the newest turns paint first.
@@ -216,6 +217,9 @@ public struct WritesKit {
     /// The decoded turn a button or a pointer names, for the conversation on screen.
     func turn(_ uid: String) -> Turn? { turnsByUID[uid] }
 
+    /// Q9 (`Sheet/SheetFixModel.swift`): the marked replies and the Sheet button's panel.
+    public let sheetFix = SheetFixModel()
+
     // D5 (documents): what opens an HTML page or a picture.
     public var onOpenExternal: ((String, DocKind) -> Void)?
 
@@ -259,6 +263,7 @@ public struct WritesKit {
         registerBarActions()
         setUpDocuments()  // Q10
         setUpAnswerSheet()  // D4 (the `sheet` button of slice C4)
+        sheetFix.attach(self, on: withMarks)  // Q9
         setUpPermissions()  // Q11
         setUpWakes()  // Q6
         setUpSearch()  // Q5 part B
@@ -286,14 +291,16 @@ public struct WritesKit {
     /// Where a reader with or without the marks keeps its built turns in the cache folder it is given, and the buttons they carry: the warmer
     /// builds the same.
     nonisolated static func cacheFolder(in dir: URL, withMarks: Bool) -> URL { withMarks ? dir : dir.appendingPathComponent("without-marks", isDirectory: true) }
-    nonisolated static func turnButtons(withMarks: Bool) -> [TurnButton] { withMarks ? TurnButtons.all : TurnButtons.all.filter { !MarkButtons.names.contains($0.name) } }
+    nonisolated static func turnButtons(withMarks: Bool, far: Bool = false) -> [TurnButton] {
+        let without = (withMarks ? [] : MarkButtons.names) + (withMarks && !far ? [] : [SheetFix.action])
+        return without.isEmpty ? TurnButtons.all : TurnButtons.all.filter { !without.contains($0.name) }
+    }
 
     /// `withMarks` false makes a reader without the marks (slice C3): no Pin, Hide or Queue on its turns, no marks header buttons and no reads of
-    /// the marks (a Watch column, until ROADMAP N140).
+    /// the marks. Conn's Watch columns had none until ROADMAP N140; they now have the marks and share the Reader column's cache.
     public init(source: ReaderSource, cacheDir: URL?, openStore: OpenStateStore? = nil, withMarks: Bool = true) {
         self.source = source
         self.cacheDir = cacheDir.map { ReaderModel.cacheFolder(in: $0, withMarks: withMarks) }
-        self.buttons = ReaderModel.turnButtons(withMarks: withMarks)
         self.withMarks = withMarks
         self.openStore = openStore
         controller.onToggle = { [weak self] key, index in self?.toggle(key, atTurn: index) }
@@ -317,6 +324,7 @@ public struct WritesKit {
             ClipMemory.shared.clear()
             resetDocuments()
             resetAnswerSheet()
+            sheetFix.closePanel()
             // No conversation to open: one look at the reader's index all the same, so the badge says what is true (connecting until it answers, offline when it cannot) and the picker has its list.
             Task { [weak self] in if let self, let index = await self.readIndex(self.generation) { self.noteIndex(index); self.noteSynced() } }
             return
@@ -337,6 +345,7 @@ public struct WritesKit {
         resetSheet()
         resetDocuments()
         resetAnswerSheet()
+        sheetFix.closePanel()
         resetHeader()
         pendingMessage = message
         wholeReadFailed = false
@@ -347,6 +356,7 @@ public struct WritesKit {
         let gen = generation
         openTask?.cancel(); wholeTask?.cancel(); pollTask?.cancel()
         marks.refreshSoon()
+        sheetFix.refreshSoon()
         openTask = Task { await self.open(gen, session: s) }
     }
 
@@ -713,7 +723,8 @@ public struct WritesKit {
         let anchor = controller.anchor()
         controller.replaceTurn(at: index, with: slotText(turn, at: index, open: open[uid] ?? []))
         if foldFindState != .off && !revealing { controller.setFolds([(index, foldSegments(uid))]) }
-        if let a = anchor { controller.restore(a) }
+        // As the marks and the wake-up rows do: a height TextKit only estimated can move at the next layout, so the top line is put back until it stays.
+        if let a = anchor { keepAnchor(a); reanchorSoon(a) }
     }
 
     /// Opens or closes one part of a turn in what the reader remembers (and keeps between launches), without touching the text.
@@ -912,7 +923,7 @@ public struct WritesKit {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard let self, !Task.isCancelled, abs(self.controller.scrollY - expected) < 1 else { return }
                 self.controller.settle()
-                guard let top = self.controller.turnTop(uid: a.uid), abs(top + a.dy) > 1 else { continue }
+                guard let off = self.controller.drift(from: a), abs(off) > 1 else { continue }
                 self.controller.restore(a)
                 expected = self.controller.scrollY
             }
@@ -931,7 +942,7 @@ public struct WritesKit {
         let kinds = RunRows.kinds(of: turnsNow, showWakes: showWakes) { now[$0.uid]?.contains("wakerun") == true }
         // Q11: the permission cards are placed once for the whole batch, not once per turn.
         let cards = cards ?? placedCards()
-        let anchor = keepEnd ? nil : controller.anchor()
+        let anchor = keepEnd ? nil : controller.anchor(byLine: true)
         for (i, uid) in places {
             guard let t = turnsByUID[uid] else { continue }
             controller.replaceTurn(at: i, with: slotText(t, at: i, open: now[uid] ?? [], cards: cards, kinds: kinds, turns: turnsNow))
@@ -944,7 +955,7 @@ public struct WritesKit {
             // moves them: let it settle, and put the top line back until it stays (a few passes at most).
             for _ in 0..<3 {
                 controller.settle()
-                guard let top = controller.turnTop(uid: a.uid), abs(top + a.dy) > 1 else { break }
+                guard let off = controller.drift(from: a), abs(off) > 1 else { break }
                 controller.restore(a)
             }
             reanchorSoon(a)
@@ -1039,7 +1050,7 @@ public struct WritesKit {
         if !up { farReadWhileAway = true }
         // Another machine that answers again is read once more, as the page does: a kept copy can carry the stamp of its last list.
         let again = up && farReadWhileAway
-        guard let fresh = index.conversations.first(where: { $0.id == e.id }) ?? session.flatMap({ index.entry(forSession: $0) }) else { noteSynced(); return }
+        guard let fresh = listed(e, in: index) else { noteSynced(); return }
         guard fresh.stamp != e.stamp || fresh.object != e.object || again else {
             // The list can say something new of a conversation whose content stands: the far pane's state, which the bar's Send goes by.
             if fresh != e { entry = fresh; if let p = fresh.pane { title = p } }
@@ -1058,6 +1069,35 @@ public struct WritesKit {
         entry = fresh
         if let p = fresh.pane { title = p }
         await apply(conv, gen: gen)
+    }
+
+    /// The open conversation's entry in a newer index: by its id, else by the session, since a `/clear` changes the newest id.
+    private func listed(_ e: LiveIndex.Entry, in index: LiveIndex) -> LiveIndex.Entry? {
+        index.conversations.first(where: { $0.id == e.id }) ?? session.flatMap { index.entry(forSession: $0) }
+    }
+
+    /// The conversation on screen, read and applied now whatever its stamp says (the Sheet panel's Re-render). False when it could not be read.
+    func readAgain() async -> Bool {
+        // One look at a time, as `pollOnce`: a poll under way ends first.
+        while polling {
+            do { try await Task.sleep(nanoseconds: 20_000_000) } catch { return false }
+        }
+        polling = true
+        defer { polling = false }
+        // Opening, or the older turns still being built: `apply` works on the whole text, so wait for the open under way. An open whose whole read
+        // failed ends with the newest turns only, and there is nothing more to wait for.
+        while let running = openTask { await running.value; if running == openTask { break } }
+        guard let e = entry, phase == .ready, whole else { return false }
+        let gen = generation
+        guard let index = await readIndex(gen), gen == generation else { return false }
+        noteIndex(index)
+        guard let fresh = listed(e, in: index), let data = try? await source.object(fresh.object),
+              let conv = try? LiveConversation.decode(data), gen == generation else { return false }
+        moveOpenState(to: fresh)  // as `pollOnce`: a `/clear` gave it a new id, and what is open goes on under it
+        entry = fresh
+        if let p = fresh.pane { title = p }
+        await apply(conv, gen: gen)
+        return true
     }
 
     /// Applies a newer copy of the conversation: the turns from the first that differs are built and put in place of the old ones.
@@ -1132,7 +1172,7 @@ public struct WritesKit {
 
 /// Keeps the build cache of the conversations Conn is likely to open up to date in the background (decision NR9; the owner chose the
 /// sidebar's agents and the starred conversations, at most 20, while the app runs). One conversation at a time, at utility priority,
-/// only when its stamp moved since it was last warmed. While Watch columns are native it warms their cache too (`without-marks`).
+/// only when its stamp moved since it was last warmed. It can warm the cache of readers without the marks too (`without-marks`).
 public actor CacheWarmer {
     let source: ReaderSource
     let dir: URL
@@ -1145,7 +1185,8 @@ public actor CacheWarmer {
     public init(source: ReaderSource, dir: URL) { self.source = source; self.dir = dir }
 
     /// Warms the conversations of these sessions, in this order, at most `limit`; `skip` is the one on screen (its reader keeps the cache with the
-    /// marks). `columns`: Watch columns are native panes, readers without the marks, so their cache is warmed as well, the one on screen's too.
+    /// marks). `columns`: readers without the marks are on show as well, so their cache is warmed too, the one on screen's included. Conn does not
+    /// pass it: its Watch columns have the marks (ROADMAP N140).
     public func warm(sessions: [String], skip: String? = nil, columns: Bool = false) async {
         // One run at a time: an actor lets a second call in while the first waits, and both would build the same conversations.
         guard !running else { return }
@@ -1170,7 +1211,7 @@ public actor CacheWarmer {
             for withMarks in due {
                 let folder = ReaderModel.cacheFolder(in: dir, withMarks: withMarks)
                 let cached = BuildCache.load(folder, id: e.cacheKey)
-                let (turns, st) = TurnBuild.build(conv.turns, cached: cached, buttons: ReaderModel.turnButtons(withMarks: withMarks), parallel: false)
+                let (turns, st) = TurnBuild.build(conv.turns, cached: cached, buttons: ReaderModel.turnButtons(withMarks: withMarks, far: e.machine != nil), parallel: false)
                 if st.built > 0 || cached.count != turns.count { BuildCache.save(turns, dir: folder, id: e.cacheKey) }
                 builtTurns += st.built
                 warmed[withMarks, default: [:]][e.cacheKey] = e.stamp

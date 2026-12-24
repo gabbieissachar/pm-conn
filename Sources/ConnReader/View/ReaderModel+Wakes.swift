@@ -101,7 +101,7 @@ extension ReaderModel {
         controller.restore(a)
         for _ in 0..<3 {
             controller.settle()
-            guard let top = controller.turnTop(uid: a.uid), abs(top + a.dy) > 1 else { break }
+            guard let off = controller.drift(from: a), abs(off) > 1 else { break }
             controller.restore(a)
         }
     }

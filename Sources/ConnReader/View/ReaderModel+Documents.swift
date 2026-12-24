@@ -299,7 +299,7 @@ extension ReaderModel {
     // MARK: Into the view and out
 
     private func clearTheColumn() {
-        closeStep(); marks.closePanel()
+        closeStep(); marks.closePanel(); sheetFix.closePanel()
         answerSheet.close()
         // The conversation's text stays behind the view, unseen: it keeps neither the keyboard nor a find bar.
         if !documentsOpen {

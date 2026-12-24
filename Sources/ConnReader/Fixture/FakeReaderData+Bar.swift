@@ -31,4 +31,12 @@ extension FakeReaderData {
         let second = [turn(b, 0, reply: "Ready when you are.", ["verdict": "none"])]
         return [Conversation(id: a, pane: "Cart agent", exchanges: first), Conversation(id: b, pane: "Other agent", exchanges: second)]
     }
+
+    /// The conversation of the check of the comment key in a table: one reply with a small table. It is apart from the two above, whose replies are read word for word.
+    public static let barTableSession = "00000000-0000-4000-8000-0000000000b3"
+    public static func barTableConversation() -> Conversation {
+        let reply = "## Stock\n\n| Shipment | Count |\n|---|---|\n| apples | 3 |\n| pears | 5 |"
+        let turn = exchange(barTableSession, 0, at: barStart, reply: reply, input: "Table turn: what came in?", steps: 0)
+        return Conversation(id: barTableSession, pane: "Table agent", exchanges: [turn])
+    }
 }

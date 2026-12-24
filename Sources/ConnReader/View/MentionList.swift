@@ -1,4 +1,4 @@
-// The @ list (slice D2): a short list of registered sessions above the box, the matched stretch of each name in bold, a dot and a tag that say whether
+// The @ list (slice D2): a short list of sessions and agents above the box, the matched stretch of each name in bold, a dot and a tag that say whether
 // it is live, the keys on the foot line on a Mac, and the count. A row picks on a click (the box keeps the keyboard: this view never takes focus). With
 // no row it says why (loading, nothing registered, no match, the reader could not read them). Compiles for macOS and iOS.
 import SwiftUI

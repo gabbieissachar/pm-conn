@@ -41,6 +41,50 @@ final class ReaderNSTextView: NSTextView {
         }
         super.clicked(onLink: link, at: charIndex)
     }
+    /// Cmd+Enter (or Ctrl+Enter) with a passage selected is "Comment on this" (slice Q9). A message box's Send holds the same keys, and a key equivalent goes down
+    /// the window's views, where that button's shortcut can have it before this view is asked. So a local monitor sees the key first: it is here while the view is in
+    /// a window, takes the key only while this view has the keyboard and the selection can be commented, or a table cell inside it has words selected, and passes every
+    /// other key on.
+    private(set) var commentKeyMonitor: Any?
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            if let m = commentKeyMonitor { NSEvent.removeMonitor(m) }
+            commentKeyMonitor = nil
+        } else if commentKeyMonitor == nil {
+            commentKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                // AppKit calls a local monitor on the main thread. A taken key is nil, so it is kept apart from "there is no view any more".
+                let taken = MainActor.assumeIsolated { self.map { $0.passCommentKey(event) == nil } ?? false }
+                return taken ? nil : event
+            }
+        }
+    }
+    /// What the monitor hands back for a key: nil when it was taken. A test and a UI check call this. With words selected in a table cell the key is taken and nothing
+    /// happens: those words cannot be commented, and a Send must not have it. Once a press is taken, the held key's repeats are taken too, whatever has the keyboard by
+    /// then, so they never reach a Send. The next fresh press ends that.
+    func passCommentKey(_ event: NSEvent) -> NSEvent? {
+        guard let window, event.windowNumber == window.windowNumber, let c = controller else { return event }
+        let held = event.modifierFlags, code = event.keyCode, repeated = event.isARepeat, focused = window.firstResponder === self
+        let pressed = CommentRules.isCommentKey(code: code, command: held.contains(.command), control: held.contains(.control), shift: held.contains(.shift),
+                                                option: held.contains(.option), isRepeat: repeated)
+        let inCell = holdsSelectionInside
+        let taken: Bool = MainActor.assumeIsolated {
+            if repeated, c.comment.keyHeld, code == 36 || code == 76 { return true }
+            c.comment.keyHeld = pressed && (inCell || (focused && c.commentOnSelection()))
+            return c.comment.keyHeld
+        }
+        return taken ? nil : event
+    }
+    /// The keyboard is on a view inside this one and words are selected there: a table cell is a text of its own, with its own field editor.
+    private var holdsSelectionInside: Bool {
+        guard let inner = window?.firstResponder as? NSView, inner !== self, inner.isDescendant(of: self) else { return false }
+        return ((inner as? NSTextInputClient)?.selectedRange().length ?? 0) > 0
+    }
+    /// A selection that is no longer the one "Comment on this" was offered for takes the button away.
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        MainActor.assumeIsolated { controller?.selectionMoved() }
+    }
     /// A click or a key in the reader is "use" for a host that keeps count (a Watch column's least-recently-used order); the text view still does what it did.
     /// NSTextView follows a whole drag, a double click and a triple click inside `mouseDown` and returns when the button is up, so the selection is final
     /// after `super` (a separate `mouseUp` is not delivered after a drag). Copy on select looks at it then (slice C5).
@@ -64,6 +108,8 @@ final class ReaderNSTextView: NSTextView {
            JumpRules.isBare(key: key, command: held.contains(.command), option: held.contains(.option), control: held.contains(.control), shift: held.contains(.shift)),
            let c = controller, MainActor.assumeIsolated({ c.onKey?(key) ?? false }) { return }
         super.keyDown(with: event)
+        // A selection made with the keys offers "Comment on this" as one made with the mouse does (the page: Shift or an arrow).
+        if held.contains(.shift) || (123...126).contains(event.keyCode) { MainActor.assumeIsolated { controller?.offerComment() } }
     }
     override func performTextFinderAction(_ sender: Any?) {
         guard let c = controller, let tag = (sender as? NSValidatedUserInterfaceItem)?.tag, let action = NSTextFinder.Action(rawValue: tag) else { return }
@@ -123,6 +169,9 @@ final class ReaderUITextView: UITextView {
             if !(text.isEmpty && selectedRange.length > 0) { UIPasteboard.general.string = text }
         }
     }
+    /// Cmd+Enter on a hardware keyboard is "Comment on this" (slice Q9).
+    override var keyCommands: [UIKeyCommand]? { (super.keyCommands ?? []) + [UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(commentOnSelection))] }
+    @objc private func commentOnSelection() { MainActor.assumeIsolated { _ = controller?.commentOnSelection() } }
     override func layoutSubviews() {
         let inset = ReaderColumn.sideInset(width: bounds.width, gutter: Self.gutter)
         if textContainerInset.left != inset || textContainerInset.right != inset {
@@ -159,6 +208,32 @@ public struct ReaderAnchor: Equatable {
     public let dy: CGFloat
     /// `dy` was measured from what the viewport holds, so the window is put back by the same measure.
     var measured = false
+    /// `dy` is measured from the paragraph this many down the turn, not from the turn's start: where only a guess says where the start is.
+    var into = 0
+    /// The line that was at the window's top, when it was asked for (`anchor(byLine:)`, ROADMAP N180). The turn starts above the window, where
+    /// TextKit 2 only estimates places; this line is drawn, so a put-back by it keeps the text under the window's top where it was.
+    var line: ReaderAnchorLine?
+}
+
+/// The line at the window's top: where its first character is in the turn's words, those words, and how far below the line's top the window starts.
+struct ReaderAnchorLine: Equatable {
+    let offset: Int
+    let dy: CGFloat
+    let words: String
+
+    /// Where that character is in the turn's words now (a turn rebuilt with a mark has other words here and there): the same place when everything
+    /// before it is as it was, the same place from the end when everything after it is, and nil when it is between two changes.
+    func offset(in now: String) -> Int? {
+        let a = words as NSString, b = now as NSString
+        if a.isEqual(to: now) { return offset }
+        let shorter = min(a.length, b.length)
+        var head = 0
+        while head < shorter, a.character(at: head) == b.character(at: head) { head += 1 }
+        if offset < head { return offset }
+        var tail = 0
+        while tail < shorter - head, a.character(at: a.length - 1 - tail) == b.character(at: b.length - 1 - tail) { tail += 1 }
+        return offset >= a.length - tail ? b.length - (a.length - offset) : nil
+    }
 }
 
 /// A click on a per-turn button, as a handler gets it: the button's name and argument, and the turn it was on (its id and its place).
@@ -229,6 +304,8 @@ public struct TurnAction: Equatable, Sendable {
     public internal(set) var sessionLinkEdits = 0
     /// Copy on select (slice C5, `CopyOnSelect.swift`): a mouse selection ended. Set by `CopyOnSelect.attach`.
     var onSelectionEnded: (() -> Void)?
+    /// "Comment on this" (slice Q9, `ReaderController+Comment.swift`).
+    let comment = CommentOffer()
     private let layoutDelegate = ReaderLayoutDelegate()
     /// Hands TextKit a header line laid out for the container's width in force (slice Q3b, `FlexParagraph.swift`).
     private let contentDelegate = ReaderContentDelegate()
@@ -303,6 +380,12 @@ public struct TurnAction: Equatable, Sendable {
     #if os(macOS)
     /// The text view, for a check that delivers it a key.
     public var hostedTextView: NSTextView? { textView }
+    /// For a check: whether the text view watches for the "Comment on this" key, and what it hands back for one (nil: it took the key).
+    public var watchesCommentKey: Bool { textView?.commentKeyMonitor != nil }
+    public func passCommentKey(_ event: NSEvent) -> NSEvent? {
+        guard let tv = textView else { return event }
+        return tv.passCommentKey(event)
+    }
     #endif
 
     /// Takes keyboard focus out of the text, so a column whose content is hidden takes no key.
@@ -381,6 +464,7 @@ public struct TurnAction: Equatable, Sendable {
         // The views below are replaced, and the find bar or panel with them: the hidden texts of the old text go.
         onFind?(false)
         clearHighlights()
+        hideComment()
         #if os(macOS)
         // The finder lets go while its client still reads the old text and before the old scroll view, its find bar's container, is released:
         // `findBarContainer` is `unowned(unsafe)` too.
@@ -1292,19 +1376,87 @@ public struct TurnAction: Equatable, Sendable {
         return max(0, lo - 1)
     }
 
-    /// The turn at the top of the window and how far into it the window starts.
-    public func anchor() -> ReaderAnchor? {
+    /// A turn's words as the storage holds them now.
+    private func words(ofTurn i: Int) -> String { storage.mutableString.substring(with: NSRange(location: turnStarts[i], length: slotLength(i))) }
+
+    /// The turn at the top of the window and how far into it the window starts. `byLine` also keeps the line at the window's top, for a put-back
+    /// after turns above it were rebuilt (`marksChanged`).
+    public func anchor(byLine: Bool = false) -> ReaderAnchor? {
         guard !uids.isEmpty, let o = offset(atY: scrollY + 1) else { return nil }
-        let i = turnIndex(atOffset: o)
-        if let top = measuredY(ofOffset: turnStarts[i]) { return ReaderAnchor(uid: uids[i], dy: scrollY - top, measured: true) }
-        return ReaderAnchor(uid: uids[i], dy: scrollY - drawnY(ofOffset: turnStarts[i]))
+        let i = turnIndex(atOffset: o), start = turnStarts[i]
+        let line = byLine ? anchorLine(at: o, turn: i) : nil
+        if let top = measuredY(ofOffset: start) { return ReaderAnchor(uid: uids[i], dy: scrollY - top, measured: true, line: line) }
+        if let top = viewportY(ofOffset: start) { return ReaderAnchor(uid: uids[i], dy: scrollY - top, line: line) }
+        // The turn starts in text that was never laid out, so TextKit only guesses where (118,000 points off on the iPhone after a follow). The top paragraph is drawn: the window is put back by it.
+        if let top = viewportY(ofOffset: o) { return ReaderAnchor(uid: uids[i], dy: scrollY - top, into: paragraphs(from: start, to: o), line: line) }
+        return ReaderAnchor(uid: uids[i], dy: scrollY - y(ofOffset: start), line: line)
+    }
+
+    /// The line at the window's top, when the viewport holds it. The Mac only: the iPhone's scrolling has its own fixes and no check here runs on
+    /// it. nil for a line after the last turn (a faded copy of a message just sent): it is no turn's.
+    private func anchorLine(at o: Int, turn i: Int) -> ReaderAnchorLine? {
+        #if os(macOS)
+        guard o - turnStarts[i] < slotLength(i), let top = viewportY(ofOffset: o) else { return nil }
+        return ReaderAnchorLine(offset: o - turnStarts[i], dy: scrollY - top, words: words(ofTurn: i))
+        #else
+        return nil
+        #endif
+    }
+
+    /// Where an anchor's line is in the text now; nil when the anchor has none, or its turn changed around it.
+    private func place(ofLine a: ReaderAnchor, turn i: Int) -> (offset: Int, dy: CGFloat)? {
+        guard let line = a.line, slotLength(i) > 0, let o = line.offset(in: words(ofTurn: i)) else { return nil }
+        return (turnStarts[i] + min(max(0, o), slotLength(i) - 1), line.dy)
+    }
+
+    private func paragraphEnd(_ offset: Int) -> Int { NSMaxRange(storage.mutableString.paragraphRange(for: NSRange(location: offset, length: 0))) }
+
+    /// How many paragraphs down from `start` the paragraph that begins at `offset` is.
+    private func paragraphs(from start: Int, to offset: Int) -> Int {
+        var at = start, n = 0
+        while at < offset { at = paragraphEnd(at); n += 1 }
+        return n
+    }
+
+    /// The character an anchor's `dy` is measured from: the turn's start, or the start of the paragraph `into` down it (its last one when the turn got shorter). Counted in paragraphs, so a
+    /// word that changed above it (a chip's, a pin's) does not move it.
+    private func place(of a: ReaderAnchor, turn i: Int) -> Int {
+        let slot = ownerSlot(i)
+        var at = turnStarts[slot]
+        let end = at + slotLength(slot)
+        for _ in 0..<a.into {
+            let next = paragraphEnd(at)
+            guard next < end else { break }
+            at = next
+        }
+        return at
+    }
+
+    /// How far the window is from where an anchor put it, nil when the turn is not in the text.
+    func drift(from a: ReaderAnchor) -> CGFloat? {
+        guard let i = uids.lastIndex(of: a.uid) else { return nil }
+        if let l = place(ofLine: a, turn: i) { return drawnY(ofOffset: l.offset) - scrollY + l.dy }
+        return drawnY(ofOffset: place(of: a, turn: i)) - scrollY + a.dy
+    }
+
+    /// Puts the anchor's line back: the line is scrolled to, then the window is corrected by where the viewport really holds it.
+    private func restore(lineAt offset: Int, dy: CGFloat) {
+        settle()
+        for _ in 0..<4 {
+            guard let top = viewportY(ofOffset: offset) ?? measuredY(ofOffset: offset, layingOut: true) else { jump(to: offset, dy: dy); settle(); continue }
+            let was = scrollY
+            setScrollY(top + dy)
+            if abs(scrollY - was) < 1 { break }
+            settle()
+        }
     }
 
     /// Puts a turn back at the top of the window where an anchor says. false when the turn is not in the text.
     @discardableResult
     public func restore(_ a: ReaderAnchor) -> Bool {
         guard let i = uids.lastIndex(of: a.uid) else { return false }
-        let start = turnStarts[ownerSlot(i)]
+        if let l = place(ofLine: a, turn: i) { restore(lineAt: l.offset, dy: l.dy); return true }
+        let start = place(of: a, turn: i)
         settle()
         guard a.measured, measuredY(ofOffset: start, layingOut: true) != nil else { jump(to: start, dy: a.dy); return true }
         // The turn starts above the viewport, where TextKit's own place for it cannot be trusted, and a jump there on the iPhone re-estimates every height and drifts. The window is
@@ -1349,7 +1501,28 @@ public struct TurnAction: Equatable, Sendable {
             #endif
             setScrollY(documentHeight)
         }
+        #if os(iOS)
+        // That height is TextKit's estimate. Where it is more than what the text was placed over, the window lands below the last line and shows blank. TextKit then moves
+        // its viewport to the last line itself, as a jump does, and the window is put on that line's end. Nothing more happens where the line is already in the window.
+        if storage.length > 0, viewportHeight > 0 {
+            for _ in 0..<3 {
+                settle()
+                if let end = endInWindow, end > 0, end <= viewportHeight + 1 { break }
+                jumpOnce(to: storage.length - 1, dy: -viewportHeight / 2)
+                settle()
+                if let end = endInWindow { setScrollY(scrollY + end + tv.textContainerInset.bottom + tv.adjustedContentInset.bottom - viewportHeight) }
+            }
+        }
+        #endif
         followsEnd = true
+    }
+
+    /// Where the text's last line ends, from the top of the window, when the viewport holds it; nil when it does not, so it is not drawn. For the follow and a check.
+    public var endInWindow: CGFloat? {
+        guard storage.length > 0, let tlm = textView?.textLayoutManager, let tcs = contentStorage, let viewport = tlm.textViewportLayoutController.viewportRange,
+              let loc = tcs.location(tcs.documentRange.location, offsetBy: storage.length - 1), viewport.contains(loc),
+              let f = tlm.textLayoutFragment(for: loc), f.state == .layoutAvailable else { return nil }
+        return f.layoutFragmentFrame.maxY + originY - scrollY
     }
 
     /// Where a turn's first line is, from the top of the window (negative: above it). For a check of jumps.

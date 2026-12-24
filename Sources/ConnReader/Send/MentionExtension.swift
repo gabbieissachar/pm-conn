@@ -1,5 +1,5 @@
-// The bar's @ list (slice D2, ROADMAP N137): typing `@` after a space, a bracket or a quote opens a list of the sessions registered with
-// `fm-session`, narrowed as the name is typed. Down and Up choose (Ctrl+N and Ctrl+P too), Enter or Tab or a click insert `@name `, Esc closes. The pick is
+// The bar's @ list (slice D2, ROADMAP N137): typing `@` after a space, a bracket or a quote opens a list of the sessions and agents the
+// reader offers, narrowed as the name is typed. Down and Up choose (Ctrl+N and Ctrl+P too), Enter or Tab or a click insert `@name `, Esc closes. The pick is
 // plain text in the message: the agent that gets it reads the name, and nothing is routed. The names come from the reader (`RegisteredSessionsSource`),
 // read when the list needs them and not more often than every few seconds; a `loading` or `reading` answer is asked again for a while. Only where the
 // bar has a source (the reader is there); with none an @ stays an @. What the box holds now decides everything: an @word at the caret opens the list,

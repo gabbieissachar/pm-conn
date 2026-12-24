@@ -57,6 +57,14 @@ import Foundation
         #expect(BarPointer.clip("short", 10) == "short")
     }
 
+    @Test func aQuoteIsCountedAsThePageCountsItAndNeverEndsInHalfACharacter() {
+        let face = "\u{1F642}"  // two UTF-16 units, one character
+        let fits = "a" + String(repeating: face, count: 29)  // 59 units
+        #expect(BarPointer.clip(fits, 60) == fits)
+        // 80 units: the 59th is the first half of the thirtieth face, which is left out whole (the page would send half of it).
+        #expect(BarPointer.clip(String(repeating: face, count: 40), 60) == String(repeating: face, count: 29) + "\u{2026}")
+    }
+
     @Test func aReplyTheSessionNoLongerHoldsGivesWhatItAskedOrItsStart() {
         let asked = BarPointer.reply(at: Self.at, reply: "Which?\nOr that?", unheld: true, asks: ["Which one?", "Or *that*?"], now: Self.sameDay, timeZone: Self.utc)
         #expect(asked == "Re your reply at 14:02 (\"Which?\"), which asked: \"Which one? / Or that?\": ")

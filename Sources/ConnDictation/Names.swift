@@ -1,5 +1,5 @@
 // The names Conn knows, as the recognizer's contextual strings (Apple allows at most 100 short phrases, and only DictationTranscriber reads them).
-// Ranked as the scout's report says: the selected agent first, then the registered session names (`fm-session list`), then Herdr's agent names and
+// Ranked as the scout's report says: the selected agent first, then the reader's @ list names, then Herdr's agent names and
 // session name, then project names. The first spelling of a name wins; a name that differs only in case is a duplicate.
 import Foundation
 

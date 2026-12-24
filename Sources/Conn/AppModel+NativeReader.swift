@@ -19,6 +19,7 @@ extension AppModel {
         stars.$order.sink { [weak self] in self?.nativeReader.setStarred($0) }.store(in: &cancellables)
         // C3: a fixture launch keeps its marks in memory (seeded on the made-up marks conversation), so a check never calls a route of the real reader.
         if config.fixture { nativeReader.marks.backend = FakeReaderData.marksSeeded() }
+        if config.fixture { nativeReader.sheetFix.backend = FixtureSheetFlags() }  // Q9: the Sheet button's marks, in memory too
         // Q11: and it asks a stand-in for permission asks (none until a check gives it some), so nothing real is ever read or answered.
         if config.fixture { nativeReader.permissions.backend = FixturePermissions() }
         configureMessageBar()
@@ -119,6 +120,13 @@ extension AppModel {
         column.onTurnOn = { [weak self] in self?.setNativeReaderWrites(true) }
         BarDictationSurface.plug(into: column, controller: dictation)  // D3
         return column
+    }
+
+    /// A Watch column's marks (slice C3) and Sheet button (slice Q9): the Reader column's stand-ins in a fixture launch and else the reader's routes, with the
+    /// Reader column's writer and writes switch.
+    func configureColumnMarks(_ column: ReaderModel) {
+        column.marks.follow(nativeReader.marks) { [weak self] in self?.nativeReader.writer }
+        column.sheetFix.backend = nativeReader.sheetFix.backend
     }
 
     /// A Watch column's permission cards (slice Q11): asked and answered as the Reader column's are, by the same stand-in in a fixture launch and else through
@@ -223,7 +231,7 @@ extension AppModel {
 
     /// Starts keeping the build cache warm (the owner's answer K4: the sidebar's agents and the starred conversations, at most 20,
     /// while Conn runs): once a minute, one conversation at a time, only those whose files changed. Started the first time the native
-    /// reader's column is shown; asking again does nothing. While the Watch columns are native panes their cache (`without-marks`) is warmed too.
+    /// reader's column is shown; asking again does nothing. Native Watch columns read the same cache.
     func startReaderWarmer() {
         guard nativeReaderOn, !Runtime.config.fixture, readerWarmer == nil, let dir = nativeReader.cacheDir else { return }
         let warmer = CacheWarmer(source: nativeReader.source, dir: dir)
@@ -231,8 +239,8 @@ extension AppModel {
         let beat = { [weak self] in
             guard let self else { return }
             let list = NativeReader.warmList(agents: self.fleet.rows.map { self.isOnAnotherMachine($0) ? nil : self.readerSession(for: $0) }, starred: self.stars.order)
-            let skip = self.nativeReader.session, columns = self.watch.useNativeColumns()
-            Task.detached(priority: .utility) { await warmer.warm(sessions: list, skip: skip, columns: columns) }
+            let skip = self.nativeReader.session
+            Task.detached(priority: .utility) { await warmer.warm(sessions: list, skip: skip) }
         }
         readerWarmTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in MainActor.assumeIsolated { beat() } }
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { beat() }

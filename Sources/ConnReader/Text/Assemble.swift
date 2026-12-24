@@ -95,7 +95,10 @@ enum Assembler {
                         if let action = ReaderAction(url), action.needsEditor {} else { a[.link] = url }
                         #else
                         a[.link] = url
-                        if case .turn(let name, _)? = ReaderAction(url), name == "key" { a[.toolTip] = LinkTips.key(chars.substring(with: range)) }
+                        if case .turn(let name, let arg)? = ReaderAction(url) {
+                            if name == "key" { a[.toolTip] = LinkTips.key(chars.substring(with: range)) }
+                            if name == SheetFix.action { a[.toolTip] = SheetFix.tip(hasSheet: arg == "has") }
+                        }
                         // Q11: what a permission card's button does, under the pointer.
                         if case .turn(let name, _)? = ReaderAction(url), let help = PermissionRules.help(name) { a[.toolTip] = help }
                         #endif

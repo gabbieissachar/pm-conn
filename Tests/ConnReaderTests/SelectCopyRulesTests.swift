@@ -101,6 +101,28 @@ import Foundation
         #expect(lab.ran.isEmpty)
     }
 
+    /// Slice Q9: the pointer on "Comment on this" holds the copy, leaving it starts the wait again (the page's `hold` and `release`).
+    @Test func aHeldCopyWaitsAndAReleasedOneStartsItsWholeWaitAgain() {
+        let lab = Lab()
+        #expect(!lab.wait.hold() && !lab.wait.release(), "nothing is waiting")
+        lab.wait.arm("a")
+        lab.advance(500)
+        #expect(lab.wait.hold())
+        lab.advance(5000)
+        #expect(lab.ran.isEmpty)
+        #expect(lab.wait.release())
+        lab.advance(799)
+        #expect(lab.ran.isEmpty)
+        lab.advance(1)
+        #expect(lab.ran == ["a"])
+        lab.wait.arm("b")
+        lab.wait.hold()
+        lab.wait.cancel()
+        #expect(!lab.wait.release())
+        lab.advance(5000)
+        #expect(lab.ran == ["a"], "a cancelled copy is gone, held or not")
+    }
+
     @Test func theDelayCanBeSet() {
         let quick = Lab(delay: 0.05)
         quick.wait.arm("x")

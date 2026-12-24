@@ -60,7 +60,7 @@ struct TurnButton {
 }
 
 enum TurnButtons {
-    /// One line per slice, in the page's order on a reply's header line: Queue, Pin, Hide, Reply, then the Sheet flag (slice Q9 adds it after Reply). A message's
+    /// One line per slice, in the page's order on a reply's header line: Queue, Pin, Hide, Reply, then Sheet (slice Q9). A message's
     /// line takes the Pin and Hide of the same list. "Answer sheet" is not a pill of the header: it is its own button under the asks box (`.sheet` part).
     static let all: [TurnButton] = {
         var list: [TurnButton] = []
@@ -68,6 +68,7 @@ enum TurnButtons {
         list += MarkButtons.pinAndHide   // C3: Pin and Hide, the message's then the reply's
         // D1: Reply, on a reply (as the page has it): the bar gets a pointer to it, with the passage selected in it.
         list += [TurnButton(name: "reply", part: .reply, label: { _ in "Reply" }, shows: { !$0.reply.isEmpty }, look: { _ in .reply })]
+        list += SheetFix.buttons   // Q9: Sheet, after Reply
         list += TurnButton.sheet   // C4: "Answer sheet", which D4's native sheet opens
         return list
     }()

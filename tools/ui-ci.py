@@ -8,7 +8,7 @@ and when it fails a second time in the same job. The app ends with 0 also when a
     ui-check: FAIL <the check> | <what was measured>
     ui-check: done
 
-Ends with 0 when nothing new failed, and with 1 when something did, when the checks did not reach their last line twice, or when main has no result to measure a branch with."""
+Ends with 0 when nothing new failed, and with 1 when something did, when the checks did not reach their last line twice, or when there is no result of main to measure a branch with (then no check runs)."""
 import json, os, re, signal, subprocess, sys, tempfile, time
 
 RUNS = 5            # how many of main's complete runs count
@@ -46,8 +46,14 @@ def known(logs, runs=RUNS):
     return set().union(*whole), len(whole)
 
 
-def verdict(first, second, before, have_main, is_main):
-    """(what to say, passed). `first` and `second`: {pass name: lines}; `second` holds only the passes that ran again."""
+def no_measure(mac, unread):
+    """Why there is nothing to compare with. `unread`: how many runs of main there are whose log GitHub did not give."""
+    if unread: return f"main has {unread} runs on {mac}, but GitHub did not give the log of any that is complete"
+    return f"main has no complete run on {mac}. Start one: gh workflow run ui.yml --ref main -f mac={mac}"
+
+
+def verdict(first, second, before, have_main):
+    """(what to say, passed). `first` and `second`: {pass name: lines}; `second` holds only the passes that ran again. Without a result of main this is a run of main itself."""
     new = {(p, n) for p, lines in first.items() for n in failed(lines) - before}
     stuck = [p for p, lines in first.items() if not complete(lines) and not (p in second and complete(second[p]))]
     twice = {(p, n) for p, n in new if p not in second or not complete(second[p]) or steps(second[p]).get(n) is not True}
@@ -57,24 +63,26 @@ def verdict(first, second, before, have_main, is_main):
     said += [f"failed once and passed the second time: {n}" for n in sorted({n for _, n in new - twice})]
     if not have_main:
         said += [f"failed: {n}" for n in sorted({n for _, n in twice})]
-        if not is_main: return said + ["NEW FAILURE cannot be judged: main has no complete run on this kind of Mac. Start one: gh workflow run ui.yml --ref main -f mac=<this kind>"], False
-        return said + [f"NEW FAILURE the checks did not reach their end: {p}" for p in stuck] + ([] if stuck else ["The first result of main on this kind of Mac: from now on it is what a branch is measured with."]), not stuck
+        return said + [f"NEW FAILURE the checks did not reach their end: {p}" for p in stuck] + ([] if stuck else ["Compared with nothing. From now on a branch is measured with this result."]), not stuck
     said += [f"NEW FAILURE {n}" for n in sorted({n for _, n in twice})] + [f"NEW FAILURE the checks did not reach their end: {p}" for p in stuck]
     return said, not twice and not stuck
 
 
-def gh(*args):
-    r = subprocess.run(["gh", "api", *args], capture_output=True, text=True, errors="replace")
-    if r.returncode != 0: print(f"GitHub did not answer {args[0]}: {r.stderr.strip()[:300]}", flush=True)
-    return r.stdout if r.returncode == 0 else ""
+def gh(path, *args):
+    for wait in (5, 20, 0):  # now and then GitHub does not answer at the first try
+        r = subprocess.run(["gh", "api", path, *args], capture_output=True, text=True, errors="replace")
+        if r.returncode == 0: return r.stdout
+        time.sleep(wait)
+    print(f"GitHub did not answer {path}: {r.stderr.strip()[:300]}", flush=True)
+    return ""
 
 
 def main_logs(repo, mac, not_this):
-    """The logs of main's runs on this kind of Mac, newest first, one at a time."""
+    """The logs of main's runs on this kind of Mac, newest first, one at a time. An empty one is a log that GitHub did not give."""
     for run in gh(f"repos/{repo}/actions/workflows/ui.yml/runs?branch=main&status=completed&per_page=30", "--jq", ".workflow_runs[].id").split():
         if run == not_this: continue
         for job in (json.loads(l) for l in gh(f"repos/{repo}/actions/runs/{run}/jobs", "--jq", ".jobs[]|{id,name}|tojson").splitlines()):
-            if job["name"].endswith(" " + mac): yield gh(f"repos/{repo}/actions/jobs/{job['id']}/logs").splitlines()
+            if job["name"].endswith(" " + mac): yield gh(f"repos/{repo}/actions/jobs/{job['id']}/logs", "--allow-escape-sequences").splitlines()  # a build's log has colours, and gh refuses those without the option
 
 
 def one_pass(name, number):
@@ -101,16 +109,23 @@ def one_pass(name, number):
 
 def main():
     repo, mac, is_main = os.environ["GITHUB_REPOSITORY"], os.environ["MAC"], os.environ.get("GITHUB_REF") == "refs/heads/main"
-    before, count = known(main_logs(repo, mac, os.environ.get("GITHUB_RUN_ID")))
-    print(f"main's last {count} complete runs on {mac} failed {len(before)} checks", flush=True)
+    unread = 0
+    def logs():
+        nonlocal unread
+        for lines in main_logs(repo, mac, os.environ.get("GITHUB_RUN_ID")):
+            unread += not lines; yield lines
+    before, count = known(logs())
+    print(f"main's last {count} complete runs on {mac} failed {len(before)} checks" if count else no_measure(mac, unread), flush=True)
+    if not count and not is_main:
+        print("UI RESULT FAIL: no check ran, because there is nothing to compare this branch with"); return 1
     first = {name: one_pass(name, 1) for name in PASSES}
     again = [name for name, lines in first.items() if not complete(lines) or (count and failed(lines) - before)]
     if again: print("\nA check failed that main passes, or the checks broke off: once more, " + ", ".join(again), flush=True)
     second = {name: one_pass(name, 2) for name in again}
-    said, passed = verdict(first, second, before, count > 0, is_main)
+    said, passed = verdict(first, second, before, count > 0)
     print("\n" + "\n".join(said))
     ran = {n for lines in first.values() for n in steps(lines)}
-    print(f"UI RESULT {'pass' if passed else 'FAIL'}: {len(ran)} checks ran, {len({n for lines in first.values() for n in failed(lines)})} failed, {sum(1 for s in said if s.startswith('NEW FAILURE'))} of them new")
+    print(f"UI RESULT {'pass' if passed else 'FAIL'}: {len(ran)} checks ran, {len({n for lines in first.values() for n in failed(lines)})} failed, {sum(1 for s in said if s.startswith('NEW FAILURE'))} of them new" + ("" if count else ", compared with nothing: " + no_measure(mac, unread).split(". ")[0]))
     return 0 if passed else 1
 
 

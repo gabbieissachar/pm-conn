@@ -35,6 +35,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: python3 -I tools/test_ui_ci.py
       - run: ./build.sh
       # A machine with no trackpad always shows its scroll bars. The checks measure the app as a MacBook draws it.
       - name: Scroll bars that show while scrolling
